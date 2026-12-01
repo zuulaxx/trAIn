@@ -5,6 +5,7 @@ import { TrainLayer, footprint, visualLengths } from './models.js';
 import { railOffsetExpr, RAIL_PX } from './tracks.js';
 import { Mainline, CATS, BRANDS, STOCK } from './mainline.js';
 import { MainlineLayer, glFootprint, consistSVG } from './mainline-models.js';
+import { initSheet } from './sheet.js';
 
 /* global maplibregl */
 
@@ -39,7 +40,7 @@ const fmt = (t) => hhmm.format(new Date(t * 1000));
 function toast(msg, error = false, ms = 5000) {
   const t = $('#toast');
   t.textContent = msg;
-  t.className = 'toast' + (error ? ' error' : '');
+  t.className = 'toast glass' + (error ? ' error' : '');
   t.hidden = false;
   clearTimeout(toast._t);
   if (ms) toast._t = setTimeout(() => (t.hidden = true), ms);
@@ -389,13 +390,13 @@ function updateVehicles(force = false) {
   trainLayer.update(trains3d, zoom);
   glLayer.visible = models;
   glLayer.update(gl3d, zoom);
-  if (selected?.type === 'gltrain' && selPos && follow && !followFlying()) map.easeTo({ center: [selPos.lon, selPos.lat], duration: 200, easing: (x) => x });
+  if (selected?.type === 'gltrain' && selPos && follow && !followFlying()) map.easeTo({ center: [selPos.lon, selPos.lat], offset: viewOffset(), duration: 200, easing: (x) => x });
   if (selected?.type === 'gltrain' && !selPos && follow) { follow = false; toast('Le train n\'est plus sur la carte : suivi arrêté', false, 4000); renderPanel(true); }
   refreshGlRoute();
   if (selected?.type === 'vehicle') {
     if (selPos) {
       lastVehiclePos = { lon: selPos.lon, lat: selPos.lat, line: live.journeys.get(selected.id)?.line };
-      if (follow && !followFlying()) map.easeTo({ center: [selPos.lon, selPos.lat], duration: 200, easing: (x) => x });
+      if (follow && !followFlying()) map.easeTo({ center: [selPos.lon, selPos.lat], offset: viewOffset(), duration: 200, easing: (x) => x });
     }
   }
 }
@@ -511,13 +512,16 @@ function updateStatus() {
   const now = nowSec();
   $('#clock').textContent = hhmmss.format(new Date(now * 1000)).slice(0, 5);
   const f = $('#freshness');
-  if (!live?.fetchedAt) { f.textContent = lastError ? 'Temps réel indisponible' : 'Chargement…'; return; }
+  const st = $('#status');
+  const state = (k) => { for (const c of ['ok', 'stale', 'err']) st.classList.toggle(c, c === k); };
+  if (!live?.fetchedAt) { f.textContent = lastError ? 'Temps réel indisponible' : 'Chargement…'; state(lastError ? 'err' : ''); return; }
   // Âge réel des données : depuis leur publication par IDFM (et non leur réception)
   const age = Math.max(0, Math.round(now - (live.sourceAt || live.fetchedAt)));
-  const txt = age < 60 ? `il y a ${age} s` : `il y a ${Math.round(age / 60)} min`;
-  f.textContent = `Temps réel IDFM · ${txt}`;
+  const ago = `<span class="ago">il y a </span>${age < 60 ? age + ' s' : Math.round(age / 60) + ' min'}`;
   f.classList.toggle('stale', age > 300);
-  if (age > 300) f.textContent = `⚠ Données anciennes (${txt})`;
+  // « src » et « ago » sont masqués sur mobile : il reste « 29 s »
+  f.innerHTML = age > 300 ? `<span class="src">Données anciennes · </span>${ago}` : `<span class="src">Temps réel IDFM · </span>${ago}`;
+  state(lastError ? 'err' : age > 300 ? 'stale' : 'ok');
 }
 
 // ------------------------------------------------------------------ panneaux
@@ -526,7 +530,9 @@ function openPanel(sel) {
   selected = sel;
   follow = false;
   $('#panel').hidden = false;
-  $('#panel').scrollTop = 0;
+  $('#panel').dataset.size = 'half';
+  $('#panel').style.removeProperty('--sheet-h');
+  $('#panel-body').scrollTop = 0;
   renderPanel(true);
   updateVehicles(true);
 }
@@ -538,6 +544,30 @@ function closePanel() {
   $('#panel').hidden = true;
   if (highlight) { highlight = null; applyFilters(); renderLegend(); }
   updateVehicles(true);
+}
+
+/**
+ * Partie de la carte masquée par le panneau : latéral (ordinateur, tablette) ou
+ * feuille en bas (mobile). Sert à centrer la caméra sur la partie visible.
+ * offsetLeft/offsetTop ignorent l'animation d'ouverture en cours.
+ */
+function panelInset() {
+  const p = $('#panel');
+  if (p.hidden) return { left: 0, bottom: 0 };
+  const side = p.offsetWidth < innerWidth * 0.75;
+  return side ? { left: p.offsetLeft + p.offsetWidth, bottom: 0 } : { left: 0, bottom: Math.min(innerHeight * 0.7, innerHeight - p.offsetTop) };
+}
+/** Décalage du centre de la carte pour que le point visé soit au milieu de la zone visible. */
+function viewOffset() {
+  const i = panelInset();
+  return [i.left / 2, -i.bottom / 2];
+}
+/** Marges pour cadrer un trajet ou une ligne dans la zone visible. */
+function viewPadding() {
+  const i = panelInset();
+  const top = ($('.topbar').getBoundingClientRect().bottom || 70) + 16;
+  const right = innerWidth > 760 ? 90 : 64;
+  return { top, bottom: i.bottom + 24 + (i.bottom ? 0 : 70), left: i.left + 32, right };
 }
 
 function minutesHTML(t, now, atStation) {
@@ -717,7 +747,7 @@ function startFollow() {
   }
   if (!s) return;
   followFlyUntil = performance.now() + 1700;
-  map.flyTo({ center: [s.lon, s.lat], zoom: Math.max(map.getZoom(), selected.type === 'gltrain' ? 15.3 : 15.8), pitch: 55, duration: 1600, essential: true });
+  map.flyTo({ center: [s.lon, s.lat], offset: viewOffset(), zoom: Math.max(map.getZoom(), selected.type === 'gltrain' ? 15.3 : 15.8), pitch: 55, duration: 1600, essential: true });
 }
 /** Le train sélectionné est-il sur la carte (on peut le suivre) ? */
 function followable() {
@@ -988,7 +1018,7 @@ function renderPanel(force = false) {
   panelRendered = performance.now();
   const now = nowSec();
   const body = $('#panel-body');
-  const scroll = $('#panel').scrollTop;
+  const scroll = body.scrollTop;
   const focusKey = document.activeElement?.dataset?.vehicle || document.activeElement?.dataset?.station || document.activeElement?.dataset?.gltrain || document.activeElement?.id;
   let html = '';
   if (selected.type === 'station') html = renderStation(selected.id, now);
@@ -999,7 +1029,7 @@ function renderPanel(force = false) {
   if (html === renderPanel.last) return; // rien n'a changé : on ne touche pas au DOM
   renderPanel.last = html;
   body.innerHTML = html;
-  $('#panel').scrollTop = scroll;
+  body.scrollTop = scroll;
   if (focusKey && $('#panel').contains(document.activeElement) === false) {
     const el = body.querySelector(`[data-vehicle="${CSS.escape(focusKey)}"],[data-station="${CSS.escape(focusKey)}"],[data-gltrain="${CSS.escape(focusKey)}"],#${CSS.escape(focusKey)}`);
     if (el && document.activeElement === document.body) el.focus();
@@ -1008,21 +1038,21 @@ function renderPanel(force = false) {
 
 function showStation(id, fly = true) {
   const s = net.stations[id];
-  if (fly) map.flyTo({ center: [s.lon, s.lat], zoom: Math.max(map.getZoom(), 15), speed: 1.4 });
   openPanel({ type: 'station', id });
+  if (fly) map.flyTo({ center: [s.lon, s.lat], offset: viewOffset(), zoom: Math.max(map.getZoom(), 15), speed: 1.4 });
 }
 
 function showVehicle(id) {
   openPanel({ type: 'vehicle', id });
   const j = live.journeys.get(id);
   const s = j && live.display(j, nowSec());
-  if (s) map.flyTo({ center: [s.lon, s.lat], zoom: Math.max(map.getZoom(), 14.5), speed: 1.4 });
+  if (s) map.flyTo({ center: [s.lon, s.lat], offset: viewOffset(), zoom: Math.max(map.getZoom(), 14.5), speed: 1.4 });
 }
 
 function showGlStation(uic, fly = true) {
   const s = gl.stations[uic];
-  if (fly && s.lon != null) map.flyTo({ center: [s.lon, s.lat], zoom: Math.max(map.getZoom(), s.paris ? 14 : 12), speed: 1.4 });
   openPanel({ type: 'glstation', id: uic });
+  if (fly && s.lon != null) map.flyTo({ center: [s.lon, s.lat], offset: viewOffset(), zoom: Math.max(map.getZoom(), s.paris ? 14 : 12), speed: 1.4 });
 }
 
 function showGlTrain(id) {
@@ -1030,7 +1060,7 @@ function showGlTrain(id) {
   openPanel({ type: 'gltrain', id });
   const tr = gl.trains.get(id);
   const s = tr && gl.display(tr, nowSec());
-  if (s) map.flyTo({ center: [s.lon, s.lat], zoom: Math.max(map.getZoom(), 12), speed: 1.4 });
+  if (s) map.flyTo({ center: [s.lon, s.lat], offset: viewOffset(), zoom: Math.max(map.getZoom(), 12), speed: 1.4 });
   else if (tr) fitGlRoute(tr);
 }
 
@@ -1038,9 +1068,8 @@ function fitGlRoute(tr) {
   const pts = tr.stops.map((c) => gl.stationPt(c.st)).filter(Boolean);
   if (!pts.length) return;
   const b = pts.reduce((bb, p) => bb.extend(p), new maplibregl.LngLatBounds(pts[0], pts[0]));
-  const left = window.innerWidth > 760 ? 470 : 40;
   follow = false;
-  map.fitBounds(b, { padding: { top: 110, bottom: window.innerWidth > 760 ? 40 : window.innerHeight * 0.6, left, right: 80 }, pitch: 20, duration: 1200, maxZoom: 13 });
+  map.fitBounds(b, { padding: viewPadding(), pitch: 20, duration: 1200, maxZoom: 13 });
 }
 
 function showLine(id) {
@@ -1051,10 +1080,9 @@ function showLine(id) {
   const pts = Object.values(net.stations).filter((s) => s.lines.includes(id)).map((s) => [s.lon, s.lat]);
   if (pts.length) {
     const b = pts.reduce((bb, p) => bb.extend(p), new maplibregl.LngLatBounds(pts[0], pts[0]));
-    const left = window.innerWidth > 760 ? 470 : 40;
-    map.fitBounds(b, { padding: { top: 110, bottom: window.innerWidth > 760 ? 40 : window.innerHeight * 0.6, left, right: 80 }, pitch: 30, duration: 1200 });
-  }
-  openPanel({ type: 'line', id });
+    openPanel({ type: 'line', id });
+    map.fitBounds(b, { padding: viewPadding(), pitch: 30, duration: 1200 });
+  } else openPanel({ type: 'line', id });
   highlight = id; // openPanel ne réinitialise pas
 }
 
@@ -1090,9 +1118,19 @@ document.addEventListener('click', (e) => {
   }
 });
 $('#panel-close').addEventListener('click', closePanel);
+initSheet($('#panel'), $('#panel-grab'), { onClose: closePanel });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { if (!$('#search-results').hidden) hideResults(); else if (!$('#panel').hidden) closePanel(); }
 });
+
+// Attribution MapLibre repliée (bouton « i ») : dépliée, elle passerait sous la barre de filtres
+map.once('load', () => document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'));
+// Texte d'aide de la recherche raccourci sur petit écran
+{
+  const mq = matchMedia('(max-width: 760px)');
+  const ph = () => $('#search').setAttribute('placeholder', mq.matches ? 'Gare, ligne ou train' : 'Gare, ligne ou n° de train');
+  ph(); mq.addEventListener?.('change', ph);
+}
 
 function bindMapEvents() {
   const pop = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 28 });

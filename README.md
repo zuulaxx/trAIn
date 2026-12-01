@@ -23,6 +23,33 @@ partout en France.
 - Filtres Métro / RER / Train, vue 2D/3D, mode « A+ » (trains et textes agrandis).
 - Halo **orange** : retard de 2 minutes ou plus. Halo **rouge** : train à l'arrêt ou ralenti.
 
+### Interface « Liquid Glass », sur ordinateur, tablette et mobile
+
+L'interface s'inspire du style « Liquid Glass » d'Apple. La carte et les rames 3D ne
+changent pas.
+
+- **Verre translucide et flouté** : barres et panneaux flottent au-dessus de la carte,
+  avec des formes en capsule et des reflets sur les bords.
+- **Thème clair ou sombre** selon le réglage de l'appareil.
+- **En haut** : la recherche, l'heure et l'âge des données (pastille verte si elles sont
+  fraîches, orange si elles sont anciennes).
+- **En bas** : les filtres Métro / RER / Train / Grandes lignes, dans une barre flottante.
+- **À droite** : les outils 3D, A+ et Lignes, dans une capsule verticale.
+- **Ordinateur et tablette** : la fiche d'une gare ou d'un train s'ouvre dans un panneau
+  latéral. La caméra centre ce que vous regardez dans la partie de la carte qui reste
+  visible.
+- **Mobile** : la fiche s'ouvre dans une feuille glissante, comme sur iPhone.
+  - Tirez la poignée vers le haut pour l'afficher en plein écran, vers le bas pour la
+    fermer. Un appui sur la poignée alterne entre mi-hauteur et plein écran.
+  - Le train suivi reste visible au-dessus de la feuille.
+  - Téléphone en paysage : la fiche s'ouvre dans un panneau latéral.
+- **Ergonomie et accessibilité** :
+  - zones tactiles d'au moins 44 px ;
+  - prise en compte des encoches et de la barre d'accueil des téléphones ;
+  - textes de 16 px minimum dans la recherche (pas de zoom automatique sur iOS) ;
+  - respect des réglages « réduire la transparence », « augmenter le contraste » et
+    « réduire les animations ».
+
 ### Grandes lignes (comme dans SNCF Connect)
 
 - **Trains affichés** : TGV INOUI, OUIGO (grande vitesse et Train Classique), Intercités,
@@ -328,6 +355,8 @@ public/            site (HTML/CSS/JS, sans étape de build)
   js/mainline.js   grandes lignes : horaires SNCF → positions, tableaux des départs
   js/mainline-models.js  maquettes 3D des TGV, Intercités, TER (compositions, livrées)
   js/main.js       carte MapLibre et interface
+  js/sheet.js      feuille glissante du panneau sur mobile
+  css/app.css      style « Liquid Glass » (clair / sombre, ordinateur / tablette / mobile)
   data/france.json gares et tracés des grandes lignes
 src/core/siri.mjs  lecture en flux et compactage du flux PRIM (Node et Workers)
 src/core/sncf.mjs  temps réel SNCF (SIRI Lite) et fusion avec les horaires

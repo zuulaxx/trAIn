@@ -5,7 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>trAIn — Métro, RER, Transilien et grandes lignes en direct</title>
   <meta name="description" content="Carte 3D en temps réel des métros, RER et trains Transilien d'Île-de-France, et des TGV, OUIGO, Intercités et TER au départ de Paris, avec les prochains passages et les voies en gare.">
-  <meta name="theme-color" content="#0b1f3a">
+  <meta name="theme-color" content="#eef1f6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#14161c" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
   <link rel="stylesheet" href="css/app.css">
@@ -14,55 +18,59 @@
   <a class="skip" href="#search">Aller à la recherche</a>
 
   <header class="topbar" role="banner">
-    <div class="brand" aria-label="trAIn">
-      <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="4" y="3" width="24" height="22" rx="6" fill="#fff"/><rect x="8" y="7" width="16" height="8" rx="2" fill="#0b1f3a"/><circle cx="11" cy="20" r="2" fill="#0b1f3a"/><circle cx="21" cy="20" r="2" fill="#0b1f3a"/><path d="M9 25l-3 4M23 25l3 4" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/></svg>
-      <span>tr<b>AI</b>n</span>
+    <div class="brand glass" aria-label="trAIn">
+      <span class="logo" aria-hidden="true"><svg viewBox="0 0 32 32"><rect x="5" y="3.5" width="22" height="20" rx="6" fill="#fff"/><rect x="8.5" y="7" width="15" height="7.5" rx="2" fill="#12305c"/><circle cx="11.5" cy="19" r="1.9" fill="#12305c"/><circle cx="20.5" cy="19" r="1.9" fill="#12305c"/><path d="M10 24.5l-2.6 3.6M22 24.5l2.6 3.6" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg></span>
+      <span class="name">tr<b>AI</b>n</span>
     </div>
 
     <div class="search" role="search">
-      <label for="search" class="sr-only">Rechercher une gare, une station ou une ligne</label>
-      <svg class="search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M15.5 15.5l5 5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
-      <input id="search" type="search" autocomplete="off" spellcheck="false"
-             placeholder="Gare, ligne ou n° de train (ex. Châtelet, RER B, Lyon, 6616)"
+      <label for="search" class="sr-only">Rechercher une gare, une station, une ligne ou un numéro de train</label>
+      <svg class="search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M15.5 15.5l5 5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+      <input id="search" type="search" autocomplete="off" spellcheck="false" enterkeyhint="search"
+             placeholder="Gare, ligne ou n° de train"
              role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list">
-      <ul id="search-results" role="listbox" hidden></ul>
+      <ul id="search-results" class="glass" role="listbox" hidden></ul>
     </div>
 
-    <div class="status" aria-live="polite">
-      <div id="clock" class="clock">--:--</div>
-      <div id="freshness" class="freshness">Chargement…</div>
+    <div id="status" class="status glass" aria-live="polite">
+      <span class="live-dot" aria-hidden="true"></span>
+      <div class="status-txt">
+        <div id="clock" class="clock">--:--</div>
+        <div id="freshness" class="freshness">Chargement…</div>
+      </div>
     </div>
   </header>
 
   <main id="map" aria-label="Carte du réseau en temps réel"></main>
 
-  <nav class="filters" aria-label="Filtrer par mode de transport">
-    <button class="chip on" data-mode="metro" aria-pressed="true"><span class="m-ico metro">M</span>Métro</button>
-    <button class="chip on" data-mode="rer" aria-pressed="true"><span class="m-ico rer">RER</span>RER</button>
-    <button class="chip on" data-mode="train" aria-pressed="true"><span class="m-ico train">T</span>Train</button>
-    <button class="chip on" data-mode="gl" aria-pressed="true"><span class="m-ico gl">TGV</span>Grandes lignes</button>
+  <nav class="filters glass" aria-label="Filtrer par mode de transport">
+    <button class="chip on" data-mode="metro" aria-pressed="true"><span class="m-ico metro">M</span><span class="lbl">Métro</span></button>
+    <button class="chip on" data-mode="rer" aria-pressed="true"><span class="m-ico rer">RER</span><span class="lbl">RER</span></button>
+    <button class="chip on" data-mode="train" aria-pressed="true"><span class="m-ico train">T</span><span class="lbl">Train</span></button>
+    <button class="chip on" data-mode="gl" aria-pressed="true"><span class="m-ico gl">TGV</span><span class="lbl">Grandes lignes</span></button>
   </nav>
 
-  <div class="tools" role="toolbar" aria-label="Affichage">
+  <div class="tools glass" role="toolbar" aria-label="Affichage" aria-orientation="vertical">
     <button id="btn-3d" class="tool" aria-pressed="true" title="Vue 3D / 2D">3D</button>
     <button id="btn-big" class="tool" aria-pressed="false" title="Agrandir les trains et le texte">A+</button>
     <button id="btn-lines" class="tool" aria-expanded="false" aria-controls="legend" title="Liste des lignes">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="6" r="1.6" fill="currentColor"/><circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="5" cy="18" r="1.6" fill="currentColor"/><path d="M9.5 6H20M9.5 12H20M9.5 18H20" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
       <span class="sr-only">Lignes</span>
     </button>
   </div>
 
-  <section id="legend" class="legend" hidden aria-label="Lignes">
+  <section id="legend" class="legend glass" hidden aria-label="Lignes">
     <h2>Lignes</h2>
     <div id="legend-list"></div>
   </section>
 
-  <aside id="panel" class="panel" hidden aria-live="polite" aria-labelledby="panel-title">
-    <button class="close" id="panel-close" aria-label="Fermer">×</button>
+  <aside id="panel" class="panel glass" hidden aria-live="polite" aria-labelledby="panel-title" data-size="half">
+    <button class="grabber" id="panel-grab" type="button" aria-label="Agrandir le panneau"><span aria-hidden="true"></span></button>
+    <button class="close" id="panel-close" aria-label="Fermer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>
     <div id="panel-body"></div>
   </aside>
 
-  <div id="toast" class="toast" role="status" hidden></div>
+  <div id="toast" class="toast glass" role="status" hidden></div>
 
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
   <script type="module" src="js/main.js"></script>
