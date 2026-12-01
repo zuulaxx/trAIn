@@ -4,7 +4,7 @@
  * Le traitement du flux IDFM (≈ 57 Mo) est fait par le serveur Node hébergé
  * gratuitement (Render…), qui garde la clé PRIM. Le Worker :
  *  - sert les fichiers du dossier public/ ;
- *  - relaie /api/live : il garde la dernière version des données (en mémoire, et
+ *  - relaie /api/live (IDFM) et /api/gl (grandes lignes SNCF) : il garde la dernière version des données (en mémoire, et
  *    dans le cache Cloudflare sur un domaine personnalisé) et, toutes les
  *    5 s au plus, demande au serveur si elle a changé (requête conditionnelle
  *    ETag / If-None-Match). Le serveur ne renvoie les ≈ 230 Ko que si les données
@@ -38,51 +38,53 @@ function toClient(res, extra = {}) {
   return out;
 }
 
-// Dernière version en mémoire du Worker (fonctionne aussi sur *.workers.dev, où
-// le cache Cloudflare n'est pas disponible). Chaque instance garde sa copie.
-let mem = null; // { body: ArrayBuffer, etag, at }
+// Dernière version en mémoire du Worker, par adresse (fonctionne aussi sur
+// *.workers.dev, où le cache Cloudflare n'est pas disponible). Chaque instance garde sa copie.
+const mems = new Map(); // chemin -> { body: ArrayBuffer, etag, at }
 
-function fromMem(tag) {
+function fromMem(mem, tag) {
   return toClient(new Response(mem.body, { headers: { 'content-type': 'application/json', etag: mem.etag || '' } }), { 'x-cache': tag });
 }
 
-async function live(request, env, ctx) {
+/** Relais d'une donnée temps réel du serveur (/api/live : IDFM, /api/gl : grandes lignes SNCF). */
+async function relay(request, env, ctx, path) {
   const cache = caches.default;
-  const key = new Request(new URL('/api/live', request.url).toString(), { method: 'GET' });
+  const key = new Request(new URL(path, request.url).toString(), { method: 'GET' });
+  let mem = mems.get(path);
   if (!mem) {
     // Instance neuve : copie du cache Cloudflare (disponible sur un domaine personnalisé)
     const cached = await cache.match(key).catch(() => null);
-    if (cached) mem = { body: await cached.arrayBuffer(), etag: cached.headers.get('etag'), at: Number(cached.headers.get('x-fetched-at') || 0) };
+    if (cached) mems.set(path, (mem = { body: await cached.arrayBuffer(), etag: cached.headers.get('etag'), at: Number(cached.headers.get('x-fetched-at') || 0) }));
   }
-  if (mem && (Date.now() - mem.at) / 1000 < FRESH_S) return fromMem('HIT');
+  if (mem && (Date.now() - mem.at) / 1000 < FRESH_S) return fromMem(mem, 'HIT');
 
   const headers = { 'x-access-token': env.ACCESS_TOKEN || '', 'accept-encoding': 'gzip' };
   if (mem?.etag) headers['if-none-match'] = mem.etag;
 
   let upstream;
   try {
-    upstream = await fetch(serverUrl(env, '/api/live'), { headers });
+    upstream = await fetch(serverUrl(env, path), { headers });
   } catch (e) {
-    if (mem) return fromMem('STALE');
+    if (mem) return fromMem(mem, 'STALE');
     return Response.json({ error: 'Serveur temps réel injoignable : ' + e.message }, { status: 502 });
   }
 
   // Données inchangées : on prolonge la copie existante (réponse de quelques octets)
   if (upstream.status === 304 && mem) {
     mem.at = Date.now();
-    return fromMem('REVALIDATED');
+    return fromMem(mem, 'REVALIDATED');
   }
 
   if (upstream.ok) {
-    mem = { body: await upstream.arrayBuffer(), etag: upstream.headers.get('etag'), at: Date.now() };
+    mems.set(path, (mem = { body: await upstream.arrayBuffer(), etag: upstream.headers.get('etag'), at: Date.now() }));
     const store = new Response(mem.body.slice(0), { headers: { 'content-type': 'application/json', 'cache-control': `public, max-age=${KEEP_S}`, 'x-fetched-at': String(mem.at), ...(mem.etag ? { etag: mem.etag } : {}) } });
     ctx.waitUntil(cache.put(key, store).catch(() => {}));
-    return fromMem('MISS');
+    return fromMem(mem, 'MISS');
   }
 
   // Erreur du serveur (chargement, jeton refusé…) : on la transmet telle quelle,
   // sauf si une version est disponible et qu'il s'agit d'une panne passagère.
-  if (mem && upstream.status >= 500 && (Date.now() - mem.at) / 1000 < KEEP_S) return fromMem('STALE');
+  if (mem && upstream.status >= 500 && (Date.now() - mem.at) / 1000 < KEEP_S) return fromMem(mem, 'STALE');
   return toClient(new Response(upstream.body, upstream));
 }
 
@@ -113,7 +115,7 @@ export default {
 
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (url.pathname === '/api/live') return live(request, env, ctx);
+    if (url.pathname === '/api/live' || url.pathname === '/api/gl') return relay(request, env, ctx, url.pathname);
     if (url.pathname === '/api/status') return status(request, env);
     return env.ASSETS.fetch(request);
   },

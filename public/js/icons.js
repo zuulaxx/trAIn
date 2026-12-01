@@ -155,3 +155,44 @@ export function tagIcon(line, { selected = false } = {}) {
   drawLabel(ctx, line, lx + S / 2, my + S / 2, S);
   return { width: c.width, height: c.height, data: ctx.getImageData(0, 0, c.width, c.height).data };
 }
+
+/**
+ * Pastille d'un train grandes lignes (« TGV », « OUIGO », « IC », « TER ») : capsule
+ * aux couleurs de la catégorie ou de la région. `tag` : étiquette à pointe placée
+ * au-dessus de la maquette 3D.
+ */
+export function glIcon(label, color, { selected = false, tag = false } = {}) {
+  const H = tag ? 40 : 46, ring = 5, pad = 7, tip = tag ? 10 : 0;
+  const font = (px) => `900 ${px}px system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif`;
+  const meas = document.createElement('canvas').getContext('2d');
+  meas.font = font(H * 0.5);
+  const tw = Math.max(H * 0.9, meas.measureText(label).width + H * 0.55);
+  const W = tw + 2 * ring;
+  const c = document.createElement('canvas');
+  c.width = (W + 2 * pad) * PR; c.height = (H + 2 * ring + 2 * pad + tip) * PR;
+  const ctx = c.getContext('2d');
+  ctx.scale(PR, PR);
+  const x = pad, y = pad, r = (H + 2 * ring) / 2;
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.45)'; ctx.shadowBlur = 6; ctx.shadowOffsetY = 2;
+  ctx.beginPath();
+  ctx.roundRect(x, y, W, H + 2 * ring, tag ? 12 : r);
+  if (tag) { ctx.moveTo(x + W / 2 - 9, y + H + 2 * ring - 1); ctx.lineTo(x + W / 2, y + H + 2 * ring + tip); ctx.lineTo(x + W / 2 + 9, y + H + 2 * ring - 1); ctx.closePath(); }
+  ctx.fillStyle = selected ? '#0b1f3a' : '#ffffff';
+  ctx.fill();
+  ctx.restore();
+  ctx.beginPath();
+  ctx.roundRect(x + ring, y + ring, tw, H, tag ? 8 : H / 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = font(H * 0.5);
+  ctx.fillText(label, x + ring + tw / 2, y + ring + H / 2 + 1);
+  return { width: c.width, height: c.height, data: ctx.getImageData(0, 0, c.width, c.height).data };
+}
+
+/** Pastille HTML d'un train grandes lignes. */
+export function glBadgeHTML(label, color, cls = '') {
+  return `<span class="glbadge ${cls}" style="background:${color}">${label}</span>`;
+}

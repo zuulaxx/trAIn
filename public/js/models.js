@@ -65,7 +65,7 @@ const PROFILES = {
   box: [[0, 0], [-0.94, 0], [-0.99, 0.04], [-1, 0.12], [-1, 0.86], [-0.97, 0.93], [-0.88, 0.98], [-0.6, 1], [0, 1]],
 };
 
-function ringOf(name) {
+export function ringOf(name) {
   const half = PROFILES[name];
   const right = half.slice(1, -1).reverse().map(([x, z]) => [-x, z]);
   const ring = [...half, ...right]; // bas centre → gauche → toit → droite (sans refermer)
@@ -83,7 +83,12 @@ function ringOf(name) {
 const TEX_W = 1024, TEX_H = 512;
 const RING_V0 = 0.25; // la bande 0..0.25 de la texture sert à la face avant
 
-function makeTexture(spec, cab, ringInfo) {
+/**
+ * Texture d'une caisse. Sans `livery` : peinture blanche (teintée à la couleur de la
+ * ligne). Avec `livery` (grandes lignes) : texture de données — rouge = luminance,
+ * vert / bleu = zones peintes des deux couleurs de la livrée (voir mainline-models.js).
+ */
+export function makeTexture(spec, cab, ringInfo, livery = null) {
   const c = document.createElement('canvas');
   c.width = TEX_W; c.height = TEX_H;
   const ctx = c.getContext('2d');
@@ -195,6 +200,38 @@ function makeTexture(spec, cab, ringInfo) {
     ctx.fillStyle = '#3b4350';
     rr(FX(-0.5), FY(0.99), FX(0.5) - FX(-0.5), FY(0.94) - FY(0.99), 4); ctx.fill(); // girouette
   }
+  if (livery) {
+    const masks = [1, 2].map((ch) => {
+      const m = document.createElement('canvas');
+      m.width = TEX_W; m.height = TEX_H;
+      const mc = m.getContext('2d');
+      mc.fillStyle = '#ffffff';
+      const band = (z0, z1, u0 = 0, u1 = 1) => {
+        for (const left of [true, false]) {
+          const ya = Y(sideV(z1, left)), yb = Y(sideV(z0, left));
+          mc.fillRect(X(u0), Math.min(ya, yb), X(u1) - X(u0), Math.abs(yb - ya) + 1);
+        }
+      };
+      const front = (z0, z1, x0 = -1, x1 = 1) => mc.fillRect(FX(x0), FY(z1), FX(x1) - FX(x0), FY(z0) - FY(z1));
+      livery({ ch, band, front, noseU, cab });
+      return mc.getImageData(0, 0, TEX_W, TEX_H).data;
+    });
+    const img = ctx.getImageData(0, 0, TEX_W, TEX_H);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const lum = d[i];
+      const paint = lum > 200; // les vitres et les joints ne sont pas peints
+      d[i] = Math.round(255 * Math.pow(lum / 255, 2.2));
+      d[i + 1] = paint ? masks[0][i] : 0;
+      d[i + 2] = paint ? masks[1][i] : 0;
+      d[i + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.anisotropy = 8;
+    return tex;
+  }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
@@ -202,7 +239,7 @@ function makeTexture(spec, cab, ringInfo) {
 }
 
 // ---------------------------------------------------------------- géométrie de caisse (lissage d'un profil)
-function bodyGeometry(spec, cab) {
+export function bodyGeometry(spec, cab) {
   const info = ringOf(spec.profile);
   const { ring, v } = info;
   const L = spec.len, hw = spec.halfW, z0 = spec.bottom, H = spec.H;
@@ -291,7 +328,7 @@ function merge(parts) {
 const T = (x, y, z, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1) => new THREE.Matrix4().compose(
   new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)), new THREE.Vector3(sx, sy, sz));
 
-function fixedGeometry(spec, cab, withPantograph) {
+export function fixedGeometry(spec, cab, withPantograph) {
   const L = spec.len, hw = spec.halfW, z0 = spec.bottom;
   const parts = [];
   const box = new THREE.BoxGeometry(1, 1, 1);
@@ -323,7 +360,7 @@ function fixedGeometry(spec, cab, withPantograph) {
   return merge(parts);
 }
 
-function lightsGeometry(spec) {
+export function lightsGeometry(spec) {
   const box = new THREE.BoxGeometry(1, 1, 1);
   const hw = spec.halfW * spec.noseSx, y = spec.len / 2 + 0.05, z = spec.bottom + spec.H * 0.22;
   return merge([
@@ -464,11 +501,11 @@ export class TrainLayer {
 }
 
 // ---------------------------------------------------------------- utilitaires géographiques
-function offset(p, bearingDeg, dist) {
+export function offset(p, bearingDeg, dist) {
   const b = rad(bearingDeg);
   return [p[0] + (Math.sin(b) * dist) / (M_LAT * Math.cos(rad(p[1]))), p[1] + (Math.cos(b) * dist) / M_LAT];
 }
-function bearing(a, b) {
+export function bearing(a, b) {
   const k = Math.cos(rad((a[1] + b[1]) / 2));
   return (Math.atan2((b[0] - a[0]) * k, b[1] - a[1]) * 180) / Math.PI;
 }
