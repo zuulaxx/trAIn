@@ -109,8 +109,16 @@ export function parseSiri(xml) {
       calls,
     });
   }
-  return { src, journeys };
+  return detach({ src, journeys });
 }
+
+/**
+ * Copie indépendante du flux d'origine. Les morceaux de texte extraits (noms de gare,
+ * numéros…) gardent sinon en mémoire tout le document dont ils proviennent (≈ 22 Mo) :
+ * les trains mémorisés pendant 30 h retenaient ainsi une version complète du flux
+ * toutes les 95 s, jusqu'au dépassement de la mémoire du serveur.
+ */
+const detach = (x) => JSON.parse(JSON.stringify(x));
 
 /** Télécharge et lit le flux temps réel SNCF. */
 export async function fetchSncf({ fetch = globalThis.fetch, url = SIRI_URL, timeoutMs = 60_000 } = {}) {
@@ -155,7 +163,7 @@ export function parseSituations(xml) {
       summary, desc, nums: [...new Set(nums)],
     });
   }
-  return out;
+  return detach(out);
 }
 
 export async function fetchSituations({ fetch = globalThis.fetch, url = SX_URL, timeoutMs = 60_000 } = {}) {
