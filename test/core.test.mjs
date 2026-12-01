@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { JourneySplitter, compactJourney, shouldFetch } from '../src/core/siri.mjs';
+import { JourneySplitter, compactJourney, nextFetchDelay } from '../src/core/siri.mjs';
 import { Network } from '../public/js/network.js';
 import { LiveState } from '../public/js/live.js';
 
@@ -36,14 +36,25 @@ test('compactage : tri par heure, filtrage des lignes, statuts', () => {
   assert.equal(compactJourney(journey('C99999', []), now), null);
 });
 
-test('calendrier des appels : pause la nuit, 1 min en pointe, 2 min sinon', () => {
-  const at = (iso) => new Date(iso);
-  assert.equal(shouldFetch(at('2026-12-01T02:00:00Z'), 0), false); // 3h Paris
-  const peak = at('2026-12-01T07:30:00Z'); // 8h30 Paris, mardi
-  assert.equal(shouldFetch(peak, peak.getTime() - 60_000), true);
-  const noon = at('2026-12-01T11:00:00Z');
-  assert.equal(shouldFetch(noon, noon.getTime() - 60_000), false);
-  assert.equal(shouldFetch(noon, noon.getTime() - 120_000), true);
+test('calendrier des appels : calé sur la régénération du flux IDFM (toutes les 2 min)', () => {
+  const ms = (iso) => Date.parse(iso);
+  const s = (iso) => Date.parse(iso) / 1000;
+  // Nuit : pause
+  assert.equal(nextFetchDelay({ nowMs: ms('2026-12-01T02:00:00Z'), srcS: null }), 60_000);
+  // Pas encore de données : tout de suite
+  assert.equal(nextFetchDelay({ nowMs: ms('2026-12-01T11:00:30Z'), srcS: null }), 0);
+  // Flux de 11:28:01 reçu à 11:28:25 : prochain appel à 11:30:17 (régénération + délai de publication)
+  assert.equal(nextFetchDelay({ nowMs: ms('2026-12-01T11:28:25Z'), srcS: s('2026-12-01T11:28:01Z') }), 112_000);
+  // Même flux renvoyé (pas encore régénéré) : nouvel essai 5 s plus tard, puis on espace
+  assert.equal(nextFetchDelay({ nowMs: ms('2026-12-01T11:30:17Z'), srcS: s('2026-12-01T11:28:01Z'), same: 1 }), 5_000);
+  assert.equal(nextFetchDelay({ nowMs: ms('2026-12-01T11:30:47Z'), srcS: s('2026-12-01T11:28:01Z'), same: 6 }), 60_000);
+  // Erreurs : attente croissante, plafonnée à 2 min
+  assert.equal(nextFetchDelay({ nowMs: ms('2026-12-01T11:30:00Z'), srcS: 0, errors: 1 }), 10_000);
+  assert.equal(nextFetchDelay({ nowMs: ms('2026-12-01T11:30:00Z'), srcS: 0, errors: 9 }), 120_000);
+  // Données très anciennes (serveur réveillé) : prochaine régénération, pas de rafale
+  assert.equal(nextFetchDelay({ nowMs: ms('2026-12-01T11:31:00Z'), srcS: s('2026-12-01T11:00:01Z') }), 76_000);
+  // Quota insuffisant : une régénération sur deux
+  assert.equal(nextFetchDelay({ nowMs: ms('2026-12-01T11:28:25Z'), srcS: s('2026-12-01T11:28:01Z'), remaining: 250, resetS: 43_200 }), 232_000);
 });
 
 // Mini-réseau : 3 gares alignées
