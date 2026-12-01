@@ -291,7 +291,16 @@ async function poll() {
     const st = Number(res.headers.get('x-server-time'));
     if (st) clockOffset = st + (t1 - t0) / 2 - t1;
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+    if (!res.ok) {
+      if (data.loading && !lastData) {
+        // Serveur en train de récupérer les premières données : nouvel essai rapide
+        $('#freshness').textContent = 'Chargement du temps réel…';
+        toast('Chargement des données temps réel en cours…', false, 6000);
+        setTimeout(poll, 5000);
+        return;
+      }
+      throw new Error(data.error || 'HTTP ' + res.status);
+    }
     if (data.t !== lastData) {
       lastData = data.t;
       live.ingest(data);
@@ -304,6 +313,7 @@ async function poll() {
     console.error(e);
     if (!lastError) toast('Temps réel momentanément indisponible : ' + e.message, true, 8000);
     lastError = e;
+    if (!lastData) setTimeout(poll, 5000);
   }
   updateStatus();
 }
