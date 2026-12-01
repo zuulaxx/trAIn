@@ -482,7 +482,8 @@ function elevation(data, ways) {
   };
   data.elev = {};
   let under = 0, total = 0;
-  data.shapes = data.shapes.map((enc, si) => {
+  // 1) profil de chaque tracé (un point tous les 10 m)
+  const prof = data.shapes.map((enc, si) => {
     const find = finder(lineOf.get(si));
     const pts = resample(decodePolyline(enc), 10);
     total++;
@@ -491,7 +492,7 @@ function elevation(data, ways) {
       const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
       return find(p, Math.atan2(b[1] - a[1], (b[0] - a[0]) * Math.cos(rad(p[1]))));
     });
-    if (raw.every((z) => !z)) return enc; // au sol (ou inconnu) sur tout le tracé
+    if (raw.every((z) => !z)) return { pts, z: pts.map(() => 0) }; // au sol (ou inconnu) sur tout le tracé
     // gare sur viaduc ou souterraine sans étiquette « pont » / « tunnel » dans OSM : un court
     // passage « au sol » (≤ 150 m) entre deux portions au même niveau est comblé
     for (let i = 0; i < raw.length;) {
@@ -510,13 +511,51 @@ function elevation(data, ways) {
       return raw[pv] + (raw[nx] - raw[pv]) * (i - pv) / (nx - pv);
     });
     const med = filled.map((_, i) => { const w = filled.slice(Math.max(0, i - 2), i + 3).sort((x, y) => x - y); return w[w.length >> 1]; });
-    const z = med.map((_, i) => { const w = med.slice(Math.max(0, i - 6), i + 7); return w.reduce((s, v) => s + v, 0) / w.length; });
+    return { pts, z: med.map((_, i) => { const w = med.slice(Math.max(0, i - 6), i + 7); return w.reduce((s, v) => s + v, 0) / w.length; }) };
+  });
+
+  // 2) continuité en gare : chaque tronçon est calculé à part, et deux tronçons qui se
+  // suivent n'arrivaient pas forcément à la même hauteur (« marche » en plein tunnel, ligne 6
+  // à Pasteur). Tous les tronçons d'une ligne qui se rejoignent prennent la même altitude
+  // (moyenne), rejointe en douceur sur les 150 derniers mètres de chacun.
+  const ends = new Map();
+  prof.forEach(({ pts, z }, si) => {
+    const line = lineOf.get(si);
+    if (!line) return;
+    for (const atEnd of [false, true]) {
+      const p = atEnd ? pts[pts.length - 1] : pts[0];
+      const k = line + '|' + p[0].toFixed(5) + ',' + p[1].toFixed(5);
+      if (!ends.has(k)) ends.set(k, []);
+      ends.get(k).push({ si, atEnd });
+    }
+  });
+  const BLEND = 15; // points (≈ 150 m)
+  let joined = 0;
+  for (const list of ends.values()) {
+    if (list.length < 2) continue;
+    const zs = list.map(({ si, atEnd }) => { const z = prof[si].z; return atEnd ? z[z.length - 1] : z[0]; });
+    if (Math.max(...zs) - Math.min(...zs) < 0.3) continue;
+    const target = zs.reduce((a, v) => a + v, 0) / zs.length;
+    list.forEach(({ si, atEnd }, i) => {
+      const z = prof[si].z, n = z.length, delta = target - zs[i];
+      for (let k = 0; k < Math.min(BLEND, n); k++) {
+        const w = 1 - k / BLEND;
+        z[atEnd ? n - 1 - k : k] += delta * w;
+      }
+    });
+    joined++;
+  }
+
+  // 3) simplification 3D et enregistrement
+  data.shapes = data.shapes.map((enc, si) => {
+    const { pts, z } = prof[si];
     if (z.every((v) => Math.abs(v) < 1)) return enc;
     const keep = simplify3(pts, z, 1.5, 0.8);
     under++;
     data.elev[si] = keep.map((i) => Math.round(z[i] * 2));
     return encodePolyline(keep.map((i) => pts[i]));
   });
+  console.log(`Altitude : ${joined} raccords en gare mis à la même hauteur`);
   console.log(`Altitude des voies : ${under} tracés sur ${total} en souterrain ou sur viaduc`);
 }
 
