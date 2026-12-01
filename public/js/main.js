@@ -155,9 +155,12 @@ function splitByDepth(pts, z) {
   return out;
 }
 
-/** Opacité d'un tracé : portions hors sol estompées en vue 3D (la voie est dessinée en relief). */
+/**
+ * Opacité d'un tracé : en vue 3D, les portions souterraines ou sur viaduc ne sont plus
+ * dessinées au sol (la voie est dessinée en relief, à son niveau, par depth.js).
+ */
 function lineOpacity(base) {
-  return ['interpolate', ['linear'], ['zoom'], MODEL_Z - 0.5, base, MODEL_Z, ['case', ['get', 'deep'], ['*', base, 0.3], base]];
+  return ['interpolate', ['linear'], ['zoom'], MODEL_Z - 0.5, base, MODEL_Z, ['case', ['get', 'deep'], 0, base]];
 }
 
 function addNetworkLayers() {

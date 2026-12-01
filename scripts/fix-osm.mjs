@@ -244,6 +244,10 @@ function unifyLegs(data, ctx, platforms = [], ways = null) {
   const finalJ = new Map();
   for (const g of chosen.values()) { finalJ.set(g.line + '|' + g.a, g.pts[0]); finalJ.set(g.line + '|' + g.b, g.pts[g.pts.length - 1]); }
   for (const [k, pl] of [...anchors]) if (!finalJ.has(k) || dist(finalJ.get(k), pl.c) > 25) anchors.delete(k);
+  // lissage d'abord (décrochements, angles impossibles), puis quais redressés en dernier
+  let smoothed = 0;
+  for (const g of chosen.values()) { const r = railSmooth(g.pts, net.lines[g.line]?.mode === 'metro' ? 60 : 150); if (r.changed) { g.pts = r.pts; smoothed++; } }
+  console.log(`Lissage : ${smoothed} tronçons sans décrochement ni courbe impossible`);
   straightenStations(chosen, anchors, net);
   // longueur des quais réels (m), pour les stations en 3D
   data.platforms = Object.fromEntries([...anchors].map(([k, pl]) => [k, Math.round(pl.len)]));
@@ -470,6 +474,41 @@ function platformAnchors(chosen, platforms, stations, depth = null) {
   return anchors;
 }
 
+/**
+ * Un train ne peut pas tourner plus serré qu'un rayon minimal (≈ 60 m en métro, 150 m sur
+ * le réseau ferré). Un décrochement de quelques mètres (passage d'une voie à la voie
+ * parallèle, raccord mal placé) ou un angle vif dans les données est donc un défaut : les
+ * points concernés sont rapprochés de leurs voisins, petit à petit, jusqu'à ce que le rayon
+ * soit possible. Les vraies courbes, plus larges, ne bougent pas ; les extrémités (points
+ * d'arrêt) non plus.
+ */
+function railSmooth(pts, Rmin) {
+  if (pts.length < 3) return { pts, changed: false };
+  const p = resample(pts, 3);
+  const n = p.length, kx = Math.cos(rad(p[0][1])) * 111320, ky = 111320;
+  const xy = p.map((q) => [q[0] * kx, q[1] * ky]);
+  const radius = (a, b, c) => { // rayon du cercle passant par trois points (m)
+    const ab = Math.hypot(b[0] - a[0], b[1] - a[1]), bc = Math.hypot(c[0] - b[0], c[1] - b[1]), ca = Math.hypot(a[0] - c[0], a[1] - c[1]);
+    const cross = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
+    return cross < 1e-9 ? Infinity : (ab * bc * ca) / (2 * cross);
+  };
+  const H = 4; // voisins à ± 12 m
+  let changed = false;
+  for (let it = 0; it < 400; it++) {
+    let moved = 0;
+    for (let i = H; i < n - H; i++) {
+      if (radius(xy[i - H], xy[i], xy[i + H]) >= Rmin) continue;
+      const m = [(xy[i - 1][0] + xy[i + 1][0]) / 2, (xy[i - 1][1] + xy[i + 1][1]) / 2];
+      xy[i] = [xy[i][0] + (m[0] - xy[i][0]) * 0.6, xy[i][1] + (m[1] - xy[i][1]) * 0.6];
+      moved++;
+    }
+    if (!moved) break;
+    changed = true;
+  }
+  if (!changed) return { pts, changed: false };
+  return { pts: simplify(xy.map((q) => [q[0] / kx, q[1] / ky]), 0.6), changed: true };
+}
+
 // Longueur habituelle des quais (m) quand OSM ne la donne pas
 const DEFAULT_PLATFORM = { metro: 75, rer: 225, train: 225 };
 const METRO_PLATFORM = { 1: 90, 4: 90, 14: 120, '3bis': 60, '7bis': 60 };
@@ -524,11 +563,20 @@ function straightenStations(chosen, anchors, net) {
       const dv = dirOf(pts);
       const sg = dv[0] * axis[0] + dv[1] * axis[1] >= 0 ? 1 : -1;
       if (Math.abs(dv[0] * axis[0] + dv[1] * axis[1]) < 0.85) ok = false; // > 30° : pas un quai droit dans cet axe
-      const E = [J[0] + (sg * axis[0] * reach) / (kx * 111320), J[1] + (sg * axis[1] * reach) / 111320];
-      // on garde la voie au-delà du quai
-      let s = 0, i = 1;
-      for (; i < pts.length; i++) { s += dist(pts[i - 1], pts[i]); if (s > reach + 5) break; }
-      return [J, E, ...pts.slice(i)];
+      // voie redressée sur le quai, puis rejoint progressivement la voie réelle sur 60 m
+      // (sans décrochement) ; abandon si la voie réelle s'écarte trop de l'axe du quai
+      const TRANS = 60, rs = resample(pts, 2), out = [];
+      let s = 0;
+      for (let i = 0; i < rs.length; i++) {
+        if (i) s += dist(rs[i - 1], rs[i]);
+        if (s > reach + TRANS) { out.push(...rs.slice(i)); break; }
+        const T = [J[0] + (sg * axis[0] * s) / (kx * 111320), J[1] + (sg * axis[1] * s) / 111320];
+        if (s <= reach && dist(T, rs[i]) > 12) ok = false;
+        const w = s <= reach ? 0 : (s - reach) / TRANS;
+        const u = w * w * (3 - 2 * w); // raccord en douceur
+        out.push([T[0] + (rs[i][0] - T[0]) * u, T[1] + (rs[i][1] - T[1]) * u]);
+      }
+      return simplify(out, 0.6);
     });
     if (ok) { next = cand; break; }
     }
@@ -617,6 +665,21 @@ function wayElevation(t, len) {
   const bridge = t.bridge && t.bridge !== 'no';
   if ((bridge || (layer ?? 0) > 0) && len >= 80) return Math.min(3, Math.max(1, layer ?? 1)) * 6; // viaduc (pas un simple pont)
   return 0;
+}
+
+const MAX_GRADE = 0.04; // pente maximale d'une voie de métro (4 %)
+/**
+ * Pente limitée : un changement de niveau devient une rampe d'au plus 4 % (points tous les
+ * 10 m), centrée sur l'endroit du changement (moyenne d'une passe avant et d'une passe
+ * arrière), puis légèrement arrondie.
+ */
+function gradeLimit(z, step = 10) {
+  const d = MAX_GRADE * step, n = z.length;
+  const f = z.slice(), b = z.slice();
+  for (let i = 1; i < n; i++) f[i] = Math.max(f[i - 1] - d, Math.min(f[i - 1] + d, f[i]));
+  for (let i = n - 2; i >= 0; i--) b[i] = Math.max(b[i + 1] - d, Math.min(b[i + 1] + d, b[i]));
+  const m = f.map((v, i) => (v + b[i]) / 2);
+  return m.map((_, i) => { const w = m.slice(Math.max(0, i - 2), i + 3); return w.reduce((a, v) => a + v, 0) / w.length; });
 }
 
 /** Simplification d'une polyligne 3D (écart horizontal ≤ tolH, vertical ≤ tolZ). */
@@ -726,8 +789,10 @@ function elevation(data, ways) {
       if (pv == null) return raw[nx]; if (nx == null) return raw[pv];
       return raw[pv] + (raw[nx] - raw[pv]) * (i - pv) / (nx - pv);
     });
-    const med = filled.map((_, i) => { const w = filled.slice(Math.max(0, i - 2), i + 3).sort((x, y) => x - y); return w[w.length >> 1]; });
-    return { pts, z: med.map((_, i) => { const w = med.slice(Math.max(0, i - 6), i + 7); return w.reduce((s, v) => s + v, 0) / w.length; }) };
+    // médiane sur ± 60 m : une portion isolée à un autre niveau (aiguillage mal étiqueté
+    // dans OSM, voie voisine captée par erreur) disparaît
+    const med = filled.map((_, i) => { const w = filled.slice(Math.max(0, i - 6), i + 7).sort((x, y) => x - y); return w[w.length >> 1]; });
+    return { pts, z: gradeLimit(med) };
   });
 
   // 2) continuité en gare : chaque tronçon est calculé à part, et deux tronçons qui se
@@ -760,8 +825,12 @@ function elevation(data, ways) {
     if (!reach && Math.max(...zs) - Math.min(...zs) < 0.3) continue;
     list.forEach(({ si, atEnd }) => {
       const z = prof[si].z, n = z.length;
-      for (let k = 0; k < Math.min(F + BLEND, n); k++) {
-        const w = k < F ? 1 : 1 - (k - F) / BLEND;
+      // transition assez longue pour ne pas dépasser la pente maximale
+      const zEdge = z[atEnd ? Math.max(0, n - 1 - F - BLEND) : Math.min(n - 1, F + BLEND)];
+      const Bk = Math.max(BLEND, Math.ceil(Math.abs(zEdge - target) / (MAX_GRADE * 10) * 1.3));
+      for (let k = 0; k < Math.min(F + Bk, n); k++) {
+        const t = k < F ? 0 : (k - F) / Bk;
+        const w = k < F ? 1 : 1 - t * t * (3 - 2 * t);
         const idx = atEnd ? n - 1 - k : k;
         z[idx] = target * w + z[idx] * (1 - w);
       }

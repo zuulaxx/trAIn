@@ -7,9 +7,8 @@
  * Pour chaque portion hors sol :
  *  - les deux voies (une par sens), écartées comme les tracés MapLibre (tracks.js),
  *    avec un liseré blanc, à l'altitude de la voie ;
- *  - un voile translucide de la couleur de la ligne, de la voie jusqu'au sol, qui
- *    montre la profondeur quand on incline la carte ;
- *  - au sol, le tracé MapLibre reste visible, estompé, comme l'ombre de la voie.
+ *  - rien au sol ni entre la voie et le sol : le tracé MapLibre de ces portions est
+ *    masqué en vue 3D, seule la voie à son niveau est dessinée.
  *
  * L'altitude est exagérée comme la hauteur des rames (même facteur), pour que les
  * proportions restent justes : deux lignes séparées de 7 m ne se touchent pas.
@@ -50,13 +49,6 @@ void main() {
   gl_FragColor = vec4(mix(c, uTint, uTintAmt), uAlpha);
 }`;
 
-const FRAG_CURTAIN = `
-uniform float uAlpha;
-varying vec3 vColor; varying float vT; varying float vZ;
-void main() {
-  // plus marqué près de la voie, presque transparent au sol
-  gl_FragColor = vec4(vColor, uAlpha * (0.06 + 0.94 * vT * vT));
-}`;
 
 export class TrackDepth {
   /**
@@ -75,10 +67,8 @@ export class TrackDepth {
       uniforms: { ...this.uniforms, uExtra: { value: 1.6 }, uTint: { value: new THREE.Color('#ffffff') }, uTintAmt: { value: 1 }, uAlpha: { value: 1 } } });
     this.matRail = new THREE.ShaderMaterial({ ...common, fragmentShader: FRAG_RAIL,
       uniforms: { ...this.uniforms, uTint: { value: new THREE.Color('#ffffff') }, uTintAmt: { value: 0 }, uAlpha: { value: 1 } } });
-    this.matCurtain = new THREE.ShaderMaterial({ ...common, fragmentShader: FRAG_CURTAIN, transparent: true, depthWrite: false,
-      uniforms: { ...this.uniforms, uAlpha: { value: 0.16 } } });
     // les uniformes partagés (uK, uZ) sont les mêmes objets dans les trois matériaux
-    for (const m of [this.matCasing, this.matRail, this.matCurtain]) { m.uniforms.uK = this.uniforms.uK; m.uniforms.uZ = this.uniforms.uZ; }
+    for (const m of [this.matCasing, this.matRail]) { m.uniforms.uK = this.uniforms.uK; m.uniforms.uZ = this.uniforms.uZ; }
     this.byLine = new Map();
     for (const line of net.lineList) this.buildLine(line);
     // stations en 3D (quais, voûte…), reconstruites pour la zone visible
@@ -109,7 +99,6 @@ export class TrackDepth {
     const px = RAIL_PX[line.mode] ?? RAIL_PX.rer;
     const col = new THREE.Color().setStyle(line.color, THREE.LinearSRGBColorSpace); // couleur telle quelle (le shader écrit directement en sRGB)
     const R = { P: [], N: [], A: [], Z: [], X: [], C: [], I: [] }; // voies
-    const V = { P: [], N: [], A: [], Z: [], X: [], C: [], I: [] }; // voile
     const push = (B, xy, n, a, z) => { B.P.push(xy[0], xy[1], 0); B.N.push(n[0], n[1]); B.A.push(...a); B.Z.push(z); B.X.push(px); B.C.push(col.r, col.g, col.b); return B.P.length / 3 - 1; };
     for (const { pts, z } of this.net.lineGeometries3(line.id)) {
       if (!z) continue;
@@ -136,14 +125,6 @@ export class TrackDepth {
             prev = [l, r];
           }
         }
-        // voile vertical, de la voie au sol
-        let prev = null;
-        for (let i = 0; i < L.length; i++) {
-          const top = push(V, L[i], [0, 0], [0, 0, 1], Z[i]);
-          const bot = push(V, L[i], [0, 0], [0, 0, 0], Z[i]);
-          if (prev) V.I.push(prev[0], prev[1], top, prev[1], bot, top);
-          prev = [top, bot];
-        }
       }
     }
     if (!R.I.length) return;
@@ -161,8 +142,8 @@ export class TrackDepth {
     const rails = geo(R);
     const casing = new THREE.Mesh(rails, this.matCasing); casing.renderOrder = -2;
     const rail = new THREE.Mesh(rails, this.matRail); rail.renderOrder = -1;
-    const curtain = new THREE.Mesh(geo(V), this.matCurtain); curtain.renderOrder = 5;
-    const set = [casing, rail, curtain];
+    // (plus de voile translucide entre la voie et le sol : la voie seule, à son niveau)
+    const set = [casing, rail];
     for (const m of set) { m.frustumCulled = false; this.group.add(m); }
     this.byLine.set(line.id, { line, set });
   }
