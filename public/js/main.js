@@ -1,9 +1,9 @@
 import { Network, distance } from './network.js';
 import { LiveState, STATUS } from './live.js';
 import { vehicleIcon, arrowIcon, badgeHTML, tagIcon, glIcon, glBadgeHTML } from './icons.js';
-import { TrainLayer, footprint, visualLengths } from './models.js';
+import { TrainLayer, footprint, visualLengths, verticalScale } from './models.js';
 import { railOffsetExpr, RAIL_PX } from './tracks.js';
-import { Mainline, CATS, BRANDS, STOCK } from './mainline.js';
+import { Mainline, CATS, BRANDS } from './mainline.js';
 import { MainlineLayer, glFootprint, consistSVG } from './mainline-models.js';
 import { initSheet } from './sheet.js';
 
@@ -27,7 +27,6 @@ let highlight = null; // ligne mise en avant
 let selected = null; // { type: 'vehicle'|'station'|'line', id }
 let follow = false;
 let lastVehiclePos = null;
-let iconScale = 1;
 let lastData = 0;
 let lastError = null;
 
@@ -64,8 +63,9 @@ map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
 
 // Pastilles : grandes en vue éloignée, puis petite étiquette au-dessus de la maquette 3D
 // Pastilles en vue éloignée ; au-delà de MODEL_Z, étiquette au-dessus de la rame 3D
-const zoomSize = (k) => ['interpolate', ['linear'], ['zoom'], 5, 0.2 * k, 8, 0.26 * k, 10, 0.36 * k, 12, 0.5 * k, 13.5, 0.62 * k];
-const tagSize = (k) => ['interpolate', ['linear'], ['zoom'], MODEL_Z, 0.5 * k, 17, 0.62 * k];
+// (plus petites en vue d'ensemble : des centaines de trains, qui masquaient les gares)
+const zoomSize = ['interpolate', ['linear'], ['zoom'], 5, 0.16, 8, 0.2, 10, 0.25, 12, 0.34, 13.5, 0.5, 14.5, 0.56];
+const tagSize = ['interpolate', ['linear'], ['zoom'], MODEL_Z, 0.44, 17, 0.58];
 
 function addBuildings() {
   const layers = map.getStyle().layers;
@@ -125,7 +125,7 @@ function addMainlineStations() {
 }
 
 function addMainlineIcons() {
-  const kinds = { inoui: ['TGV', CATS.inoui.color], ouigo: ['OUIGO', CATS.ouigo.color], ic: ['IC', CATS.ic.color], icn: ['IC', CATS.icn.color] };
+  const kinds = { inoui: ['TGV', CATS.inoui.color], ouigo: ['OUIGO', CATS.ouigo.color], lyria: ['Lyria', CATS.lyria.color], ice: ['ICE', CATS.ice.color], ic: ['IC', CATS.ic.color], icn: ['IC', CATS.icn.color] };
   for (const [b, v] of Object.entries(BRANDS)) kinds['ter-' + b] = ['TER', v.color];
   for (const [k, [label, color]] of Object.entries(kinds)) {
     map.addImage('gl-' + k, glIcon(label, color), { pixelRatio: 2 });
@@ -140,16 +140,40 @@ const glShort = (tr) => (tr.cat === 'ter' ? 'TER' : CATS[tr.cat].short);
 const glBadge = (tr, cls = '') => glBadgeHTML(glShort(tr), tr.color, cls);
 const glTitle = (tr) => (tr.cat === 'ter' ? `TER ${BRANDS[tr.brand]?.label || ''}` : CATS[tr.cat].label) + ' ' + tr.num;
 
+/** Découpe un tracé en portions au sol / hors sol (|altitude| ≥ 1,5 m). */
+function splitByDepth(pts, z) {
+  if (!z) return [{ coords: pts, deep: false }];
+  const out = [];
+  let cur = null;
+  for (let i = 0; i < pts.length; i++) {
+    const deep = Math.abs(z[i]) >= 1.5;
+    if (cur && cur.deep === deep) { cur.coords.push(pts[i]); continue; }
+    if (cur) { cur.coords.push(pts[i]); out.push(cur); } // sommet commun : pas de trou
+    cur = { deep, coords: [pts[i]] };
+  }
+  if (cur && cur.coords.length > 1) out.push(cur);
+  return out;
+}
+
+/** Opacité d'un tracé : portions hors sol estompées en vue 3D (la voie est dessinée en relief). */
+function lineOpacity(base) {
+  return ['interpolate', ['linear'], ['zoom'], MODEL_Z - 0.5, base, MODEL_Z, ['case', ['get', 'deep'], ['*', base, 0.3], base]];
+}
+
 function addNetworkLayers() {
   if (gl) addMainlineLayers();
   // Tracés
   // Tracés : deux voies parallèles par ligne (une par sens), écartées à partir du
   // zoom 12 ; les rames roulent chacune sur la sienne (voir tracks.js)
+  // Portions souterraines ou sur viaduc (« deep ») : en vue 3D, la voie est dessinée en
+  // relief à son altitude (depth.js) ; au sol, le tracé reste visible, estompé.
   const features = [];
   for (const line of net.lineList) {
-    for (const coords of net.lineGeometries(line.id)) {
-      for (const side of [-1, 1]) {
-        features.push({ type: 'Feature', properties: { line: line.id, color: line.color, mode: line.mode, sort: 100 - line.order, side }, geometry: { type: 'LineString', coordinates: coords } });
+    for (const { pts, z } of net.lineGeometries3(line.id)) {
+      for (const { coords, deep } of splitByDepth(pts, z)) {
+        for (const side of [-1, 1]) {
+          features.push({ type: 'Feature', properties: { line: line.id, color: line.color, mode: line.mode, sort: 100 - line.order, side, deep }, geometry: { type: 'LineString', coordinates: coords } });
+        }
       }
     }
   }
@@ -163,7 +187,7 @@ function addNetworkLayers() {
     14.5, byMode(RAIL_PX.metro * 1.2 + add, RAIL_PX.rer * 1.2 + add), 17.13, byMode(RAIL_PX.metro * 1.2 + add, RAIL_PX.rer * 1.2 + add),
     22, byMode((RAIL_PX.metro * 1.2 + add) * grow, (RAIL_PX.rer * 1.2 + add) * grow)];
   const offset = railOffsetExpr();
-  map.addLayer({ id: 'lines-casing', type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'sort'] }, paint: { 'line-color': '#ffffff', 'line-width': width(3), 'line-offset': offset, 'line-opacity': 0.9 } });
+  map.addLayer({ id: 'lines-casing', type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'sort'] }, paint: { 'line-color': '#ffffff', 'line-width': width(3), 'line-offset': offset, 'line-opacity': lineOpacity(0.9) } });
   map.addLayer({ id: 'lines', type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'sort'] }, paint: { 'line-color': ['get', 'color'], 'line-width': width(0), 'line-offset': offset } });
 
   // Gares
@@ -195,7 +219,7 @@ function addNetworkLayers() {
       'symbol-sort-key': ['-', 0, ['get', 'n']],
       'text-optional': true,
     },
-    paint: { 'text-color': '#0b1f3a', 'text-halo-color': '#ffffff', 'text-halo-width': 2.2 },
+    paint: { 'text-color': '#0b1f3a', 'text-halo-color': '#ffffff', 'text-halo-width': 2.6, 'text-halo-blur': 0.4 },
   });
 
   // Trains
@@ -207,10 +231,10 @@ function addNetworkLayers() {
   if (gl) addMainlineIcons();
   if (gl) addGlRouteLayers();
   map.addSource('vehicles', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-  // Zone de présence probable (au sol, en mètres réels) quand la position est incertaine
+  // Zone où se trouve à coup sûr le train sélectionné (au sol, en mètres réels)
   const mpp = (z) => (40075016.686 * Math.cos((48.86 * Math.PI) / 180)) / (512 * Math.pow(2, z));
   map.addLayer({
-    id: 'veh-unc', type: 'circle', source: 'vehicles', filter: ['>', ['get', 'um'], 0],
+    id: 'veh-unc', type: 'circle', source: 'vehicles', filter: ['all', ['>', ['get', 'um'], 0], ['==', ['get', 'halo'], 'sel']],
     paint: {
       'circle-radius': ['interpolate', ['exponential', 2], ['zoom'], 8, ['/', ['get', 'um'], mpp(8)], 22, ['/', ['get', 'um'], mpp(22)]],
       'circle-color': ['get', 'color'], 'circle-opacity': 0.16, 'circle-blur': 0.35,
@@ -221,9 +245,9 @@ function addNetworkLayers() {
   map.addLayer({
     id: 'veh-halo', type: 'circle', source: 'vehicles', filter: ['!=', ['get', 'halo'], ''],
     paint: {
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 12 * iconScale, 12, 30 * iconScale, 14, 40 * iconScale, 17, 52 * iconScale],
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 11, 10, 15, 12, 21, 13.5, 29, 14.5, 36, 17, 52],
       'circle-color': ['match', ['get', 'halo'], 'stop', '#dc2626', 'delay', '#f59e0b', 'sel', '#0b1f3a', '#999'],
-      'circle-opacity': ['match', ['get', 'halo'], 'sel', 0.25, 0.45],
+      'circle-opacity': ['match', ['get', 'halo'], 'sel', 0.25, 0.4],
       'circle-blur': 0.15,
       'circle-pitch-alignment': 'viewport',
     },
@@ -235,26 +259,29 @@ function addNetworkLayers() {
   }
   map.addSource('veh-hit', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   map.addLayer({ id: 'veh-hit', type: 'fill', source: 'veh-hit', minzoom: MODEL_Z, paint: { 'fill-color': '#000', 'fill-opacity': 0 } });
+  trainLayer.net = net;
+  trainLayer.elevAt = (line, lon, lat) => net.elevAt(line, lon, lat);
   map.addLayer(trainLayer);
+  trainLayer.depth?.filter(modes, highlight);
   map.addLayer(glLayer);
   map.addLayer({
     id: 'veh-arrow', type: 'symbol', source: 'vehicles', filter: ['==', ['get', 'moving'], true], maxzoom: MODEL_Z,
     layout: {
-      'icon-image': 'train-arrow', 'icon-size': zoomSize(iconScale), 'icon-rotate': ['get', 'bearing'], 'icon-rotation-alignment': 'map',
+      'icon-image': 'train-arrow', 'icon-size': zoomSize, 'icon-rotate': ['get', 'bearing'], 'icon-rotation-alignment': 'map',
       'icon-offset': [0, -58], 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'symbol-sort-key': ['get', 'rank'],
     },
   });
   map.addLayer({
     id: 'vehicles', type: 'symbol', source: 'vehicles', maxzoom: MODEL_Z,
     layout: {
-      'icon-image': ['get', 'icon'], 'icon-size': zoomSize(iconScale), 'icon-allow-overlap': true, 'icon-ignore-placement': true,
+      'icon-image': ['get', 'icon'], 'icon-size': zoomSize, 'icon-allow-overlap': true, 'icon-ignore-placement': true,
       'symbol-sort-key': ['get', 'rank'], 'icon-pitch-alignment': 'viewport',
     },
   });
   map.addLayer({
     id: 'veh-tag', type: 'symbol', source: 'vehicles', minzoom: MODEL_Z,
     layout: {
-      'icon-image': ['get', 'tag'], 'icon-size': tagSize(iconScale), 'icon-anchor': 'bottom', 'icon-offset': [0, -10],
+      'icon-image': ['get', 'tag'], 'icon-size': tagSize, 'icon-anchor': 'bottom', 'icon-offset': [0, -10],
       'icon-allow-overlap': true, 'icon-ignore-placement': true, 'symbol-sort-key': ['get', 'rank'],
       'icon-pitch-alignment': 'viewport',
     },
@@ -262,11 +289,14 @@ function addNetworkLayers() {
   map.addLayer({
     id: 'veh-label', type: 'symbol', source: 'vehicles', minzoom: 15.5,
     layout: {
-      'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'], 'text-size': 14 * iconScale,
-      'text-offset': [0, 2.6 * iconScale], 'text-anchor': 'top', 'text-optional': true, 'text-max-width': 12,
+      'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'], 'text-size': 14,
+      'text-offset': [0, 2.6], 'text-anchor': 'top', 'text-optional': true, 'text-max-width': 12,
     },
     paint: { 'text-color': '#0b1f3a', 'text-halo-color': '#fff', 'text-halo-width': 2.5 },
   });
+
+  // Noms des gares au-dessus des pastilles et des rames (mais sous les étiquettes des rames)
+  map.moveLayer('station-labels', 'veh-tag');
 
   applyFilters();
   bindMapEvents();
@@ -277,8 +307,9 @@ function applyFilters() {
   const lineF = ['all', ['in', ['get', 'mode'], m], ...(highlight ? [['==', ['get', 'line'], highlight]] : [])];
   map.setFilter('lines', ['in', ['get', 'mode'], m]);
   map.setFilter('lines-casing', ['in', ['get', 'mode'], m]);
-  map.setPaintProperty('lines', 'line-opacity', highlight ? ['case', ['==', ['get', 'line'], highlight], 1, 0.12] : 1);
-  map.setPaintProperty('lines-casing', 'line-opacity', highlight ? ['case', ['==', ['get', 'line'], highlight], 0.9, 0] : 0.9);
+  map.setPaintProperty('lines', 'line-opacity', lineOpacity(highlight ? ['case', ['==', ['get', 'line'], highlight], 1, 0.12] : 1));
+  map.setPaintProperty('lines-casing', 'line-opacity', lineOpacity(highlight ? ['case', ['==', ['get', 'line'], highlight], 0.9, 0] : 0.9));
+  trainLayer.depth?.filter(modes, highlight);
   for (const id of GL_LAYERS) {
     if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', modes.has('gl') ? 'visible' : 'none');
   }
@@ -294,26 +325,42 @@ function applyFilters() {
   }
   map.setFilter('veh-halo', ['all', ['!=', ['get', 'halo'], ''], lineF]);
   map.setFilter('veh-hit', lineF);
-  map.setFilter('veh-unc', ['all', ['>', ['get', 'um'], 0], lineF]);
+  map.setFilter('veh-unc', ['all', ['>', ['get', 'um'], 0], ['==', ['get', 'halo'], 'sel'], lineF]);
   updateVehicles(true);
 }
 
-function setIconScale(k) {
-  iconScale = k;
-  for (const id of ['vehicles', 'veh-arrow']) map.setLayoutProperty(id, 'icon-size', zoomSize(k));
-  map.setLayoutProperty('veh-tag', 'icon-size', tagSize(k));
-  map.setLayoutProperty('veh-label', 'text-size', 14 * k);
-  map.setLayoutProperty('veh-label', 'text-offset', [0, 2.6 * k]);
-  map.setPaintProperty('veh-halo', 'circle-radius', ['interpolate', ['linear'], ['zoom'], 8, 12 * k, 12, 30 * k, 14, 40 * k, 17, 52 * k]);
+// ------------------------------------------------------------------ trains
+const UNC_SHOW = 45; // au-delà (s), la zone de présence probable est dessinée
+/**
+ * Zone où se trouve à coup sûr le train sélectionné (cercle de la couleur de la ligne).
+ * L'erreur estimée de la position (s.unc, en secondes de trajet : précision des heures
+ * annoncées, âge de l'information, arrêt imprévu) est doublée pour couvrir les cas
+ * défavorables, convertie en mètres à la vitesse du train, puis bornée : jamais un
+ * point (le quai, la longueur d'un train), jamais un cercle si grand qu'il ne dit
+ * plus rien (plafond par type de train).
+ */
+const fmtDist = (m) => (m < 1000 ? m + ' m' : (m / 1000).toFixed(1).replace('.', ',') + ' km');
+const UNC_LIMITS = { metro: [40, 450], rer: [70, 900], train: [70, 900], gl: [120, 1500], hs: [150, 2500] };
+const UNC_SPEED = { metro: 11, rer: 17, train: 19, gl: 30, hs: 60 }; // m/s, vitesse moyenne entre deux gares
+function certainRadius(s, kind) {
+  const [min, max] = UNC_LIMITS[kind];
+  const atPlatform = s.kind === 'station' && !s.stopped && !s.held;
+  const r = (atPlatform ? 0.5 : 1) * 2 * (s.unc || 0) * UNC_SPEED[kind] + min;
+  return Math.round(Math.max(min, Math.min(max, r)));
 }
 
-// ------------------------------------------------------------------ trains
-const SPEED = { metro: 9, rer: 14, train: 16 }; // vitesse moyenne (m/s) pour convertir la précision
-const UNC_SHOW = 45; // au-delà (s), la zone de présence probable est dessinée
-/** Rayon (m) de la zone où se trouve probablement le train, 0 si la position est sûre. */
-function uncMeters(s, line) {
-  if (!s.unc || s.unc < UNC_SHOW) return 0;
-  return Math.min(1500, Math.round(s.unc * SPEED[line.mode]));
+/**
+ * Point au sol que l'on voit au même endroit de l'écran qu'un point en altitude : une
+ * rame souterraine est dessinée plus bas quand la carte est inclinée, son étiquette et
+ * sa zone de clic (couches MapLibre, au sol) sont placées là où on la voit.
+ */
+function screenGround(M, ll, alt) {
+  const m = maplibregl.MercatorCoordinate.fromLngLat(ll, alt);
+  const x = M[0] * m.x + M[4] * m.y + M[8] * m.z + M[12], y = M[1] * m.x + M[5] * m.y + M[9] * m.z + M[13], w = M[3] * m.x + M[7] * m.y + M[11] * m.z + M[15];
+  if (w <= 1e-9) return ll;
+  const t = map.transform;
+  const g = map.unproject([((x / w + 1) / 2) * t.width, ((1 - y / w) / 2) * t.height]);
+  return Number.isFinite(g.lng) ? [g.lng, g.lat] : ll;
 }
 
 let lastUpdate = 0;
@@ -331,8 +378,10 @@ function updateVehicles(force = false) {
   const trains3d = [];
   let selPos = null;
   // zone visible (élargie) : on ne construit les maquettes que là où on regarde
-  let bounds = null;
+  let bounds = null, M = null;
+  const vz = verticalScale(zoom);
   if (models) {
+    M = map.transform.customLayerMatrix();
     const b = map.getBounds();
     const dx = (b.getEast() - b.getWest()) * 0.25, dy = (b.getNorth() - b.getSouth()) * 0.25;
     bounds = [b.getWest() - dx, b.getSouth() - dy, b.getEast() + dx, b.getNorth() + dy];
@@ -344,19 +393,25 @@ function updateVehicles(force = false) {
     if (isSel) selPos = s;
     const halo = isSel ? 'sel' : s.stopped ? 'stop' : s.delay >= 120 ? 'delay' : '';
     const props = { id: j.id, line: j.line, mode: line.mode };
+    const inView = models && s.lon > bounds[0] && s.lon < bounds[2] && s.lat > bounds[1] && s.lat < bounds[3];
+    // rame en souterrain ou sur viaduc (vue 3D) : étiquette et clic là où elle est dessinée
+    const alt = inView ? net.elevAt(j.line, s.lon, s.lat) * vz : 0;
+    const lift = Math.abs(alt) > 0.5 ? (ll) => screenGround(M, ll, alt) : null;
+    s.view = lift ? lift([s.lon, s.lat]) : [s.lon, s.lat];
     features.push({
       type: 'Feature',
       properties: {
         ...props, icon: (isSel ? 'vehsel-' : 'veh-') + j.line, tag: (isSel ? 'tagsel-' : 'tag-') + j.line,
         bearing: s.bearing, moving: s.kind === 'moving' && !s.stopped, halo, color: line.color,
-        um: uncMeters(s, line),
+        um: isSel ? certainRadius(s, line.mode) : 0,
         rank: isSel ? 100 : MODE_RANK[line.mode], label: '→ ' + j.dest,
       },
-      geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
+      geometry: { type: 'Point', coordinates: s.view },
     });
-    if (models && s.lon > bounds[0] && s.lon < bounds[2] && s.lat > bounds[1] && s.lat < bounds[3] && (!highlight || j.line === highlight)) {
+    if (inView && (!highlight || j.line === highlight)) {
       trains3d.push({ s, line, selected: isSel });
-      hits.push({ type: 'Feature', properties: props, geometry: { type: 'Polygon', coordinates: [footprint(s, line, zoom)] } });
+      const fp = footprint(s, line, zoom);
+      hits.push({ type: 'Feature', properties: props, geometry: { type: 'Polygon', coordinates: [lift ? fp.map(lift) : fp] } });
     }
   }
   // Grandes lignes
@@ -374,7 +429,7 @@ function updateVehicles(force = false) {
         properties: {
           ...props, icon: (isSel ? 'glsel-' : 'gl-') + k, tag: (isSel ? 'gltagsel-' : 'gltag-') + k,
           bearing: s.bearing, moving: s.kind === 'moving', halo: isSel ? 'sel' : s.delay >= 300 ? 'delay' : '', color: tr.color,
-          um: 0, rank: isSel ? 100 : 3, label: '→ ' + gl.name(tr.dest),
+          um: isSel ? certainRadius(s, tr.hs ? 'hs' : 'gl') : 0, rank: isSel ? 100 : 3, label: '→ ' + gl.destName(tr),
         },
         geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
       });
@@ -396,7 +451,7 @@ function updateVehicles(force = false) {
   if (selected?.type === 'vehicle') {
     if (selPos) {
       lastVehiclePos = { lon: selPos.lon, lat: selPos.lat, line: live.journeys.get(selected.id)?.line };
-      if (follow && !followFlying()) map.easeTo({ center: [selPos.lon, selPos.lat], offset: viewOffset(), duration: 200, easing: (x) => x });
+      if (follow && !followFlying()) map.easeTo({ center: selPos.view || [selPos.lon, selPos.lat], offset: viewOffset(), duration: 200, easing: (x) => x });
     }
   }
 }
@@ -639,8 +694,8 @@ function renderVehicle(id, now) {
     else if (s.stopped) where = `<span class="tag bad">À l'arrêt / ralenti</span>`;
     else if (s.kind === 'station') where = `À quai à <b>${esc(net.stations[s.st].name)}</b>`;
     else where = `Entre <b>${esc(net.stations[s.from].name)}</b> et <b>${esc(net.stations[s.to].name)}</b>`;
-    const m = Math.max(10, Math.round((s.unc * SPEED[line.mode]) / 10) * 10);
-    where += `<div class="precision ${s.unc >= UNC_SHOW ? 'low' : ''}">${s.signal ? '📡 Signal réel reçu · ' : ''}Position estimée à ± ${m < 1000 ? m + ' m' : (m / 1000).toFixed(1) + ' km'}${s.unc >= UNC_SHOW ? ' (incertaine)' : ''} · info IDFM il y a ${s.age < 90 ? s.age + ' s' : Math.round(s.age / 60) + ' min'}</div>`;
+    const m = certainRadius(s, line.mode);
+    where += `<div class="precision ${s.unc >= UNC_SHOW ? 'low' : ''}">${s.signal ? '📡 Signal réel reçu · ' : ''}Dans le cercle de ${fmtDist(m)} de rayon${s.unc >= UNC_SHOW ? ' (position incertaine)' : ''} · info IDFM il y a ${s.age < 90 ? s.age + ' s' : Math.round(s.age / 60) + ' min'}</div>`;
   }
   const delay = live.delay(j, now);
   const stops = live.stops(j);
@@ -703,13 +758,13 @@ function glBoardHTML(uics, now, kind, limit) {
   if (!rows.length) return `<p class="empty">Aucun train ${kind === 'dep' ? 'au départ' : 'à l\'arrivée'} dans les prochaines heures.</p>`;
   let html = '<div class="board">';
   for (const { tr, c, aimed, quai } of rows) {
-    const other = kind === 'dep' ? tr.dest : tr.origin;
+    const otherName = kind === 'dep' ? gl.destName(tr) : gl.originName(tr);
     const late = (kind === 'dep' ? c.D : c.A) - aimed;
     const st = gl.display(tr, now);
     const atPlatform = st?.kind === 'station' && uics.includes(st.st);
-    html += `<button class="brow${c.x || tr.cancelled ? ' cancelled' : ''}" data-gltrain="${esc(tr.id)}" aria-label="${esc(glTitle(tr))} ${kind === 'dep' ? 'vers' : 'de'} ${esc(gl.name(other))}, ${fmt(aimed)}${quai ? ', voie ' + esc(quai) : ''}">
+    html += `<button class="brow${c.x || tr.cancelled ? ' cancelled' : ''}" data-gltrain="${esc(tr.id)}" aria-label="${esc(glTitle(tr))} ${kind === 'dep' ? 'vers' : 'de'} ${esc(otherName)}, ${fmt(aimed)}${quai ? ', voie ' + esc(quai) : ''}">
       <div class="bt">${late >= 60 && !c.x ? `<b class="late">${fmt(aimed + late)}</b><small><s>${fmt(aimed)}</s></small>` : `<b>${fmt(aimed)}</b>`}</div>
-      <div class="bm"><div class="bdest">${esc(gl.name(other))}</div>
+      <div class="bm"><div class="bdest">${esc(otherName)}</div>
         <div class="meta">${glBadge(tr, 'sm')}<span>${esc(tr.num)}</span>${atPlatform ? '<span class="tag info">À quai</span>' : ''}${glDelayTag(c.x || tr.cancelled ? { x: true } : c, kind, now)}${(kind === 'dep' ? tr.dest !== tr.destPlanned : tr.origin !== tr.originPlanned) ? `<span class="tag warn">${kind === 'dep' ? 'Terminus' : 'Origine'} modifié${kind === 'dep' ? '' : 'e'}</span>` : ''}</div>
         ${late >= 60 && tr.messages.find((m) => m.cause) ? `<div class="bcause">${esc(tr.messages.find((m) => m.cause).reason)}</div>` : ''}</div>
       <div class="bq${quai ? '' : ' none'}${quai && quai.length > 3 ? ' long' : ''}" title="Voie">${quai ? esc(quai) : '–'}</div></button>`;
@@ -804,8 +859,8 @@ function setGlRoute(id) {
   const on = !!id;
   // le reste de la carte s'estompe
   const dim = (layer, prop, normal, faded) => map.getLayer(layer) && map.setPaintProperty(layer, prop, on ? faded : normal);
-  dim('lines', 'line-opacity', highlight ? ['case', ['==', ['get', 'line'], highlight], 1, 0.12] : 1, 0.18);
-  dim('lines-casing', 'line-opacity', 0.9, 0.25);
+  dim('lines', 'line-opacity', lineOpacity(highlight ? ['case', ['==', ['get', 'line'], highlight], 1, 0.12] : 1), 0.18);
+  dim('lines-casing', 'line-opacity', lineOpacity(0.9), 0.25);
   dim('gl-rails', 'line-opacity', 0.85, 0.3);
   const self = ['==', ['get', 'id'], 'gl:' + (id || '')];
   dim('vehicles', 'icon-opacity', 1, ['case', self, 1, 0.3]);
@@ -918,7 +973,7 @@ function historyHTML(tr) {
     const p = trains[0];
     const l = p.last;
     html += `<li><button class="link" data-gltrain="${esc(p.id)}">${glBadge(p, 'sm')} ${esc(glTitle(p))}${trains.length > 1 ? ` + ${trains.slice(1).map((x) => esc(x.num)).join(', ')} <small>(rames couplées)</small>` : ''}</button>
-      <div>${esc(gl.name(p.origin))} → ${esc(gl.name(p.dest))}</div>
+      <div>${esc(gl.originName(p))} → ${esc(gl.destName(p))}</div>
       <div class="meta">Arrivée ${timeHTML(l.aA, l.A, l.x)}${p.arrDelay >= 60 ? ` · <span class="late">+${minTxt(p.arrDelay)}</span>` : ' · à l\'heure'}${p.messages.find((m) => m.cause) ? ` · ${esc(p.messages.find((m) => m.cause).reason)}` : ''}</div></li>`;
   }
   html += `</ol><p class="note">La SNCF indique que la rame a été retardée sur son trajet précédent${h[0].at ? ` à ${esc(gl.name(h[0].at))}` : ''}, sans dire lequel : c'est le train de même type arrivé juste avant dans cette gare (déduction).</p></section>`;
@@ -939,24 +994,24 @@ function renderGlTrain(id, now) {
   else if (s) {
     if (s.kind === 'station') where = s.origin ? `À quai à <b>${esc(gl.name(s.st))}</b>, départ à ${fmt(first.D)}` : s.terminus ? `Arrivé à <b>${esc(gl.name(s.st))}</b>` : `En gare de <b>${esc(gl.name(s.st))}</b>`;
     else where = `Entre <b>${esc(gl.name(s.from))}</b> et <b>${esc(gl.name(s.to))}</b>`;
-    where += `<div class="precision ${s.theoretical ? 'low' : ''}">${s.theoretical ? 'Pas d\'information temps réel : position d\'après l\'horaire prévu' : `Position estimée d'après le temps réel SNCF · info il y a ${ageTxt(s.age)}`}</div>`;
+    const m = certainRadius(s, tr.hs ? 'hs' : 'gl');
+    where += `<div class="precision ${s.theoretical ? 'low' : ''}">${s.theoretical ? 'Pas d\'information temps réel : position d\'après l\'horaire prévu' : `Position d'après le temps réel SNCF · info il y a ${ageTxt(s.age)}`} · dans le cercle de ${fmtDist(m)} de rayon</div>`;
   } else if (now < first.D) where = `Pas encore en circulation : à quai à <b>${esc(gl.name(first.st))}</b> environ 20 min avant son départ (${fmt(first.D)})`;
   else where = 'Parcours terminé';
   const delay = s ? s.delay : now < first.D ? tr.depDelay : tr.arrDelay;
-  const st = STOCK[tr.stock];
   const partners = tr.partners.filter((p) => !p.cancelled);
   const brand = tr.cat === 'ter' ? BRANDS[tr.brand] : null;
   const q = (x, kind) => (kind === 'dep' ? x.qD || x.qA : x.qA || x.qD);
   const destChanged = tr.dest !== tr.destPlanned, originChanged = tr.origin !== tr.originPlanned;
   const canFollow = glFollowable(tr, now);
   let html = `<div class="p-head"><h2 id="panel-title" style="display:flex;gap:10px;align-items:center">${glBadge(tr, 'lg')} <span>${esc(glTitle(tr))}</span></h2>
-    <div class="sub"><b>${esc(gl.name(tr.origin))} → ${esc(gl.name(tr.dest))}</b></div>
+    <div class="sub"><b>${esc(gl.originName(tr))} → ${esc(gl.destName(tr))}</b></div>
     ${destChanged || originChanged ? `<div class="sub">${destChanged ? `<span class="tag warn">Terminus modifié</span> au lieu de <s>${esc(gl.name(tr.destPlanned))}</s>` : ''}${originChanged ? ` <span class="tag warn">Origine modifiée</span> au lieu de <s>${esc(gl.name(tr.originPlanned))}</s>` : ''}</div>` : ''}
     <div class="sub">${brand ? `${esc(brand.region)}${tr.route?.[0] ? ' · ligne ' + esc(tr.route[0]) : ''}` : esc(CATS[tr.cat].label)}${tr.added ? ' · <span class="tag info">Train ajouté</span>' : ''}
     ${tr.cancelled ? '' : delay >= 60 ? `<span class="tag warn">Retard +${minTxt(delay)}</span>` : tr.rt ? '<span class="tag ok">À l\'heure</span>' : ''}</div>
     <div class="glends">
-      <div><small>Départ</small><b>${timeHTML(first.aD, first.D, tr.cancelled)}</b><span>${esc(gl.name(first.st))}</span><span class="voie${q(first, 'dep') ? '' : ' none'}">${q(first, 'dep') ? esc(voieTxt(q(first, 'dep'))) : 'Voie à venir'}</span></div>
-      <div><small>Arrivée</small><b>${timeHTML(last.aA, last.A, tr.cancelled)}</b><span>${esc(gl.name(last.st))}</span><span class="voie${q(last, 'arr') ? '' : ' none'}">${q(last, 'arr') ? esc(voieTxt(q(last, 'arr'))) : 'Voie à venir'}</span></div>
+      <div><small>${tr.extFrom && tr.origin === tr.originPlanned ? 'Entrée en France' : 'Départ'}</small><b>${timeHTML(first.aD, first.D, tr.cancelled)}</b><span>${esc(gl.name(first.st))}</span><span class="voie${q(first, 'dep') ? '' : ' none'}">${q(first, 'dep') ? esc(voieTxt(q(first, 'dep'))) : 'Voie à venir'}</span></div>
+      <div><small>${tr.extTo && tr.dest === tr.destPlanned ? 'Dernier arrêt en France' : 'Arrivée'}</small><b>${timeHTML(last.aA, last.A, tr.cancelled)}</b><span>${esc(gl.name(last.st))}</span><span class="voie${q(last, 'arr') ? '' : ' none'}">${q(last, 'arr') ? esc(voieTxt(q(last, 'arr'))) : 'Voie à venir'}</span></div>
     </div>
     ${delaySummary(tr, now)}
     <div class="sub" style="margin-top:6px">${where}</div>
@@ -965,11 +1020,10 @@ function renderGlTrain(id, now) {
       <button class="btn ${glRoute.id === tr.id ? 'primary' : ''}" id="btn-gl-route" aria-pressed="${glRoute.id === tr.id}">${glRoute.id === tr.id ? '✓ Masquer le trajet' : 'Voir le trajet'}</button>
     </div></div><div class="p-body">
     ${messagesHTML(tr)}
-    <section class="compo"><h3>${units > 1 ? 'Train long' : 'Composition'}</h3>
+    <section class="compo"><h3>${units > 1 ? `Train long : ${units} rames attelées` : '1 rame'}</h3>
       <div class="consist-wrap">${consistSVG(tr.stock, units, tr.livery)}</div>
-      <p>${units > 1 ? `${units} rames` : '1 rame'} « ${esc(st.name)} » · ${esc(st.desc)}${units > 1 ? ' chacune' : ''} · ≈ ${(st.seats * units).toLocaleString('fr-FR')} places</p>
-      ${partners.length ? `<p class="couple">Unité multiple : circule attelé à ${partners.map((p) => `<button class="link" data-gltrain="${esc(p.id)}">${esc(glTitle(p))} → ${esc(gl.name(p.dest))}</button>`).join(', ')} sur la partie commune du trajet.</p>` : ''}
-      <p class="note" style="margin-top:4px">Matériel habituel de la ligne : la composition exacte du jour n'est pas publiée en données ouvertes.${partners.length ? ' Les rames couplées sont repérées par leurs horaires communs.' : ''}</p>
+      ${partners.length ? `<p class="couple">Circule attelé à ${partners.map((p) => `<button class="link" data-gltrain="${esc(p.id)}">${esc(glTitle(p))} → ${esc(gl.destName(p))}</button>`).join(', ')} sur la partie commune du trajet.</p>` : ''}
+      <p class="note" style="margin-top:4px">Nombre de rames d'après les horaires SNCF${partners.length ? ' (rames attelées repérées par leurs horaires communs)' : ''}. Le modèle exact, le nombre de voitures et de places ne sont pas publiés en données ouvertes : ils ne sont pas indiqués, le dessin est indicatif.</p>
     </section>
     ${historyHTML(tr)}
     <ol class="stops" style="--lc:${tr.color}">`;
@@ -1119,6 +1173,7 @@ document.addEventListener('click', (e) => {
 });
 $('#panel-close').addEventListener('click', closePanel);
 initSheet($('#panel'), $('#panel-grab'), { onClose: closePanel });
+$('#panel-body').addEventListener('scroll', (e) => e.currentTarget.classList.toggle('scrolled', e.currentTarget.scrollTop > 4), { passive: true });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { if (!$('#search-results').hidden) hideResults(); else if (!$('#panel').hidden) closePanel(); }
 });
@@ -1162,7 +1217,7 @@ function bindMapEvents() {
     const p = e.features[0].properties;
     if (p.id.startsWith('gl:')) {
       const tr = gl?.trains.get(p.id.slice(3));
-      if (tr) pop.setLngLat(e.lngLat).setHTML(`<div class="hover-pop">${glBadge(tr, 'sm')} ${esc(tr.num)} → ${esc(gl.name(tr.dest))}</div>`).addTo(map);
+      if (tr) pop.setLngLat(e.lngLat).setHTML(`<div class="hover-pop">${glBadge(tr, 'sm')} ${esc(tr.num)} → ${esc(gl.destName(tr))}</div>`).addTo(map);
       return;
     }
     const j = live.journeys.get(p.id);
@@ -1205,7 +1260,7 @@ function renderResults() {
   results.innerHTML = items.map((r, i) => {
     if (r.type === 'gltrain') {
       const tr = gl.trains.get(r.id);
-      return `<li id="opt-${i}" role="option" aria-selected="${i === active}" data-i="${i}">${glBadge(tr, 'sm')} <span><b>${esc(tr.num)}</b> ${esc(gl.name(tr.origin))} → ${esc(gl.name(tr.dest))}</span><span class="kind">Train</span></li>`;
+      return `<li id="opt-${i}" role="option" aria-selected="${i === active}" data-i="${i}">${glBadge(tr, 'sm')} <span><b>${esc(tr.num)}</b> ${esc(gl.originName(tr))} → ${esc(gl.destName(tr))}</span><span class="kind">Train</span></li>`;
     }
     if (r.type === 'glstation') {
       const s = gl.stations[r.id];
@@ -1268,13 +1323,6 @@ $('#btn-3d').addEventListener('click', (e) => {
   e.currentTarget.textContent = on ? '3D' : '2D';
   map.easeTo({ pitch: on ? 50 : 0, bearing: on ? -12 : 0, duration: 800 });
 });
-$('#btn-big').addEventListener('click', (e) => {
-  const on = e.currentTarget.getAttribute('aria-pressed') !== 'true';
-  e.currentTarget.setAttribute('aria-pressed', String(on));
-  document.documentElement.classList.toggle('big', on);
-  setIconScale(on ? 1.35 : 1);
-  try { localStorage.setItem('big', on ? '1' : ''); } catch { /* stockage indisponible */ }
-});
 $('#btn-lines').addEventListener('click', (e) => {
   const lg = $('#legend');
   lg.hidden = !lg.hidden;
@@ -1284,7 +1332,7 @@ $('#btn-lines').addEventListener('click', (e) => {
 function renderLegend() {
   const groups = [['metro', 'Métro'], ['rer', 'RER'], ['train', 'Transilien']];
   $('#legend-list').innerHTML = groups.map(([m, label]) => `<h3>${label}</h3><div class="legend-grid">${net.lineList.filter((l) => l.mode === m).map((l) => `<button data-line="${l.id}" aria-pressed="${highlight === l.id}">${badgeHTML(l, 'lg')}</button>`).join('')}</div>`).join('') +
-    (gl ? `<h3>Grandes lignes (départ ou arrivée à Paris)</h3><ul class="gl-legend">${['inoui', 'ouigo', 'ic'].map((c) => `<li>${glBadgeHTML(CATS[c].short, CATS[c].color)} ${CATS[c].label}</li>`).join('')}${Object.values(BRANDS).map((b) => `<li>${glBadgeHTML('TER', b.color)} ${b.label} <small>(${b.region})</small></li>`).join('')}</ul>` : '');
+    (gl ? `<h3>Grandes lignes (départ ou arrivée à Paris)</h3><ul class="gl-legend">${['inoui', 'ouigo', 'lyria', 'ice', 'ic'].map((c) => `<li>${glBadgeHTML(CATS[c].short, CATS[c].color)} ${CATS[c].label}</li>`).join('')}${Object.values(BRANDS).map((b) => `<li>${glBadgeHTML('TER', b.color)} ${b.label} <small>(${b.region})</small></li>`).join('')}</ul>` : '');
 }
 
 // ------------------------------------------------------------------ démarrage
@@ -1300,7 +1348,6 @@ async function start() {
   const ready = () => {
     addBuildings();
     addNetworkLayers();
-    try { if (localStorage.getItem('big')) $('#btn-big').click(); } catch { /* ignore */ }
     poll();
     if (gl) pollGl();
     setInterval(() => { updateStatus(); renderPanel(); }, 5000);
@@ -1312,11 +1359,19 @@ async function start() {
 
 // aide au débogage depuis la console
 window.trAIn = {
-  map, get gl() { return gl; }, get live() { return live; }, get net() { return net; }, showGlStation: (u) => showGlStation(u),
+  map, trainLayer, get gl() { return gl; }, get live() { return live; }, get net() { return net; }, showGlStation: (u) => showGlStation(u),
   pickGl: (cat = 'inoui') => {
     const x = gl?.positions(nowSec()).find((y) => y.tr.cat === cat && y.s.kind === 'moving' && y.units > 1) || gl?.positions(nowSec()).find((y) => y.tr.cat === cat && y.s.kind === 'moving');
     if (x) showGlTrain(x.tr.id);
     return x?.tr.id;
+  },
+  pickVehicle: (line = 'A') => {
+    const t = nowSec();
+    for (const [id, j] of live.journeys) {
+      const l = net.lines[j.line];
+      if (l && (l.name === line || l.id === line) && live.display(j, t)) { showVehicle(id); return id; }
+    }
+    return null;
   },
 };
 start().catch((e) => { console.error(e); toast('Impossible de charger le réseau : ' + e.message, true, 0); });

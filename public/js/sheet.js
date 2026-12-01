@@ -10,7 +10,7 @@ export function initSheet(panel, grab, { onClose, onResize } = {}) {
 
   const isSheet = () => getComputedStyle(grab).display !== 'none';
   const fullH = () => parseFloat(getComputedStyle(panel).maxHeight) || innerHeight * 0.9;
-  const halfH = () => innerHeight * 0.48;
+  const halfH = () => innerHeight * 0.52;
   const label = () => grab.setAttribute('aria-label', panel.dataset.size === 'full' ? 'Réduire le panneau' : 'Agrandir le panneau');
 
   function setSize(size) {

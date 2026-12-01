@@ -12,6 +12,8 @@ import { Path, decodePolyline, normalize, trackAround } from './network.js';
 export const CATS = {
   inoui: { label: 'TGV INOUI', short: 'TGV', color: '#9B2743', text: '#ffffff' },
   ouigo: { label: 'OUIGO', short: 'OUIGO', color: '#0088CE', text: '#ffffff' },
+  lyria: { label: 'TGV Lyria', short: 'Lyria', color: '#B01E36', text: '#ffffff' },
+  ice: { label: 'ICE', short: 'ICE', color: '#C8102E', text: '#ffffff' },
   ic: { label: 'Intercités', short: 'IC', color: '#253C83', text: '#ffffff' },
   icn: { label: 'Intercités de nuit', short: 'IC', color: '#1B2550', text: '#ffffff' },
   ter: { label: 'TER', short: 'TER', color: '#5A6B7D', text: '#ffffff' },
@@ -26,23 +28,8 @@ export const BRANDS = {
   hdf: { label: 'TER Hauts-de-France', region: 'Hauts-de-France', color: '#2457A6' },
 };
 
-/**
- * Matériel roulant habituel. La composition réelle du jour n'est pas publiée en
- * données ouvertes : c'est le matériel le plus courant sur la ligne.
- */
-export const STOCK = {
-  tgv: { name: 'TGV Duplex', desc: '2 motrices + 8 voitures à deux niveaux', seats: 510, unitLen: 200 },
-  ouigo: { name: 'TGV Duplex OUIGO', desc: '2 motrices + 8 voitures à deux niveaux', seats: 634, unitLen: 200 },
-  corail: { name: 'Locomotive + voitures Corail', desc: '1 locomotive électrique + 8 voitures', seats: 560, unitLen: 230 },
-  corailN: { name: 'Locomotive + voitures-couchettes', desc: '1 locomotive électrique + 10 voitures', seats: 400, unitLen: 280 },
-  ouigoTc: { name: 'OUIGO Train Classique', desc: '1 locomotive électrique + 7 voitures Corail', seats: 500, unitLen: 205 },
-  regiolis: { name: 'Regiolis (Coradia Polyvalent)', desc: 'automotrice à un niveau, 6 voitures', seats: 355, unitLen: 110 },
-  regio2n: { name: 'Regio 2N', desc: 'automotrice à deux niveaux, 7 voitures', seats: 505, unitLen: 110 },
-  omneo: { name: 'Omneo Premium (Regio 2N)', desc: 'automotrice à deux niveaux, 8 voitures', seats: 440, unitLen: 135 },
-};
-
 const PARIS_NAMES = new Set(['87271007', '87113001', '87686006', '87686667', '87547000', '87391003', '87391102', '87384008']);
-const HS = new Set(['inoui', 'ouigo']);
+const HS = new Set(['inoui', 'ouigo', 'lyria', 'ice']);
 const M_LAT = 111320;
 
 /** Région (marque TER) d'un train selon sa gare parisienne et sa ligne. */
@@ -60,9 +47,13 @@ export function brandOf(tr) {
   return 'mobigo';
 }
 
-/** Matériel habituel d'un train. */
+/**
+ * Silhouette 3D d'un train (dessin indicatif) : la composition réelle du jour (modèle,
+ * nombre de voitures et de places) n'est pas publiée en données ouvertes et n'est pas
+ * affichée ; seul le nombre de rames attelées, connu par les horaires, est montré.
+ */
 export function stockOf(tr) {
-  if (tr.cat === 'inoui') return 'tgv';
+  if (tr.cat === 'inoui' || tr.cat === 'lyria' || tr.cat === 'ice') return 'tgv';
   if (tr.cat === 'ouigo') return /^4/.test(tr.num) ? 'ouigoTc' : 'ouigo';
   if (tr.cat === 'ic') return 'corail';
   if (tr.cat === 'icn') return 'corailN';
@@ -78,6 +69,8 @@ export function stockOf(tr) {
 export function liveryOf(tr) {
   if (tr.stock === 'ouigo' || tr.stock === 'ouigoTc') return ['#0088CE', '#E5007D'];
   if (tr.cat === 'inoui') return ['#3D3A46', '#A3195B'];
+  if (tr.cat === 'lyria') return ['#E8E6E3', '#B01E36'];
+  if (tr.cat === 'ice') return ['#F2F2F2', '#C8102E'];
   if (tr.cat === 'ic' || tr.cat === 'icn') return ['#253C83', '#6A8FD4'];
   const c = BRANDS[tr.brand]?.color || '#5A6B7D';
   return [c, shade(c, 0.55)];
@@ -129,6 +122,32 @@ export function motion(t, T, ta) {
 }
 
 // ---------------------------------------------------------------- moteur
+/**
+ * Heures temps réel cohérentes avec le retard. La SNCF publie souvent un départ « à
+ * l'heure » (ou un petit retard) alors que l'arrêt suivant est annoncé en retard de
+ * plusieurs minutes : le train était affiché parti à l'heure, roulant au ralenti, donc
+ * en avance sur sa position réelle (il est en fait parti en retard).
+ *  - un arrêt sans heure estimée garde le retard de l'arrêt précédent ;
+ *  - entre deux arrêts, un train ne roule pas beaucoup plus lentement que prévu (5 % du
+ *    temps de parcours, 1 min au moins) : le retard supplémentaire est reporté sur le
+ *    départ, qui a donc eu lieu plus tard.
+ */
+export function coherentTimes(stops) {
+  let delay = 0;
+  for (const s of stops) {
+    if (s.rt) delay = Math.max(s.D - s.aD, s.A - s.aA, 0) || 0;
+    else if (delay > 0) { s.A = s.aA + delay; s.D = Math.max(s.aD + delay, s.A); }
+  }
+  for (let k = stops.length - 2; k >= 0; k--) {
+    const c = stops[k], n = stops[k + 1];
+    if (c.x || n.x) continue;
+    const run = n.aA - c.aD;
+    if (!(run > 0)) continue;
+    const maxRun = run + Math.max(60, run * 0.05);
+    if (n.A - c.D > maxRun) c.D = Math.max(c.A, n.A - maxRun);
+  }
+}
+
 export class Mainline {
   constructor(geo) {
     this.geo = geo;
@@ -195,7 +214,7 @@ export class Mainline {
     const next = new Map();
     // Messages voyageurs : motif du retard (cause) ou information
     const sits = (data.situations || []).map(([sev, summary, desc]) => ({ sev, summary, desc, ...classifyMessage(summary, desc) }));
-    for (const [id, num, cat, ri, rawStops, flags, rec, cp, msgs, prev] of data.trains) {
+    for (const [id, num, cat, ri, rawStops, flags, rec, cp, msgs, prev, ext] of data.trains) {
       const abs = (x) => (x == null ? null : t0 + x);
       const stops = [];
       for (const [st, aA, aD, eA, eD, qA, qD, f, name] of rawStops) {
@@ -206,15 +225,18 @@ export class Mainline {
         const s = { st, aA: abs(aA ?? aD), aD: abs(aD ?? aA), qA, qD, x: !!(f & 1), extra: !!(f & 2) };
         s.A = abs(eA) ?? s.aA;
         s.D = abs(eD) ?? s.aD;
+        s.rt = eA != null || eD != null;
         if (s.D < s.A) s.D = s.A;
         stops.push(s);
       }
       if (stops.length < 2) continue;
+      coherentTimes(stops);
       const tr = {
         id, num, cat, route: ri >= 0 ? data.routes[ri] : null, stops,
         cancelled: !!(flags & 1), rt: !!(flags & 2), added: !!(flags & 4), rec: rec == null ? null : t0 + rec, cp: cp || [],
         messages: (msgs || []).map((i) => sits[i]).filter(Boolean),
         prev: prev ? { ids: prev[0], at: prev[1] } : null,
+        extFrom: ext?.[0] || null, extTo: ext?.[1] || null, // origine / destination à l'étranger
       };
       tr.hs = HS.has(cat);
       tr.brand = cat === 'ter' ? brandOf(tr) : null;
@@ -262,6 +284,9 @@ export class Mainline {
     return out;
   }
   name(uic) { return this.stations[uic]?.name || uic; }
+  /** Destination / origine affichées : la vraie, à l'étranger, pour un train international. */
+  destName(tr) { return tr.extTo && tr.dest === tr.destPlanned ? tr.extTo : this.name(tr.dest); }
+  originName(tr) { return tr.extFrom && tr.origin === tr.originPlanned ? tr.extFrom : this.name(tr.origin); }
 
   /**
    * État d'un train à l'instant `now` : à quai, en marche (fraction du trajet),
