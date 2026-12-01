@@ -187,7 +187,7 @@ function main() {
     if (process.env.CI) { console.error('OpenStreetMap injoignable : mise à jour annulée'); process.exit(1); }
     console.warn('⚠  OpenStreetMap injoignable : tracés IDFM conservés');
   }
-  unifyLegs(data, ctx, ways ? loadPlatforms() : []);
+  unifyLegs(data, ctx, ways ? loadPlatforms() : [], ways);
   if (ways) elevation(data, ways);
   fs.writeFileSync(OUT, JSON.stringify(data));
 }
@@ -200,7 +200,7 @@ function main() {
  * voyageurs : voies de service, de garage et raccordements d'ateliers disparaissent.
  * Pour chaque paire de gares, on garde le tracé le plus proche des voies réelles (OSM).
  */
-function unifyLegs(data, ctx, platforms = []) {
+function unifyLegs(data, ctx, platforms = [], ways = null) {
   const net = new Network(data);
   const groups = new Map(); // ligne|a|b (non orienté) -> [{ pi, k, a, pts }]
   data.patterns.forEach((p, pi) => {
@@ -235,8 +235,18 @@ function unifyLegs(data, ctx, platforms = []) {
     const [, x, y] = key.split('|');
     chosen.set(key, { line, a: best.c.a, b: best.c.a === x ? y : x, pts: best.c.pts, list });
   }
-  if (ctx) snapStations(chosen, ctx, data.stations, platformAnchors(chosen, platforms, data.stations));
+  const depth = ways ? elevationFinder(net, ways) : null;
+  const anchors = ctx ? platformAnchors(chosen, platforms, data.stations, depth) : new Map();
+  if (ctx) snapStations(chosen, ctx, data.stations, anchors);
   cleanJunctions(chosen);
+  // quais confirmés : point d'arrêt final à moins de 25 m du milieu du quai (sinon le quai
+  // retenu n'est probablement pas le bon et n'est pas utilisé)
+  const finalJ = new Map();
+  for (const g of chosen.values()) { finalJ.set(g.line + '|' + g.a, g.pts[0]); finalJ.set(g.line + '|' + g.b, g.pts[g.pts.length - 1]); }
+  for (const [k, pl] of [...anchors]) if (!finalJ.has(k) || dist(finalJ.get(k), pl.c) > 25) anchors.delete(k);
+  // longueur des quais réels (m), pour les stations en 3D
+  data.platforms = Object.fromEntries([...anchors].map(([k, pl]) => [k, Math.round(pl.len)]));
+  try { fs.writeFileSync(path.join(ROOT, '.cache', 'osm', 'anchors.json'), JSON.stringify(Object.fromEntries([...anchors].map(([k, pl]) => [k, pl.c])))); } catch { /* contrôle seulement */ }
   for (const g of chosen.values()) {
     const idx = addShape(g.pts);
     for (const c of g.list) (data.patterns[c.pi].fix ||= {})[c.k] = c.a === g.a ? idx : -idx - 1;
@@ -283,7 +293,7 @@ function snapStations(chosen, ctx, stations, anchors = new Map()) {
       byStation.get(k).push({ g, atStart });
     }
   }
-  let snapped = 0, moved = 0;
+  let snapped = 0, moved = 0, slid = 0;
   for (const [k, ends] of byStation) {
     // voie de la ligne orientée comme le tracé : un éperon vers la gare qui croise en biais
     // la voie d'une autre ligne (RER C sous le RER B à Saint-Michel) n'est pas « sur la voie »
@@ -296,7 +306,7 @@ function snapStations(chosen, ctx, stations, anchors = new Map()) {
     const sp = stations[k.split('|')[1]];
     const stPt = sp ? [sp.lon, sp.lat] : null;
     // milieu du quai réel (OSM) s'il est connu : le train s'arrête au milieu du quai
-    const P = anchors.get(k) || (stPt && regions.some((r) => r.some((x) => dist(x.p, stPt) < 120)) ? stPt : mid);
+    const P = anchors.get(k)?.c || (stPt && regions.some((r) => r.some((x) => dist(x.p, stPt) < 120)) ? stPt : mid);
     // point de raccord : sur la voie (à quelques mètres d'une voie OSM de la ligne :
     // les tracés non recalés en restent parfois à 5-8 m), le plus près de la gare
     const off = regions.map((r) => r.map((x) => dir(x.p, x.brg)));
@@ -338,7 +348,31 @@ function snapStations(chosen, ctx, stations, anchors = new Map()) {
     });
     snapped++;
   }
-  console.log(`Raccord en gare : ${snapped} arrêts sur la voie réelle (${moved} extrémités de tronçon déplacées)`);
+  // Quai réel connu mais situé plus loin, dans un tronçon voisin (le point de raccord
+  // ne peut pas dépasser la fin d'un tronçon) : l'arrêt glisse le long de la voie
+  // jusqu'au milieu du quai. Le tronçon où se trouve le quai est raccourci, les autres
+  // prolongés d'autant (ligne 12 à Pasteur : 35 m ; RER A à Gare de Lyon : 220 m).
+  for (const [k, ends] of byStation) {
+    const A = anchors.get(k)?.c;
+    if (!A) continue;
+    const or2 = ends.map(({ g, atStart }) => (atStart ? g.pts : [...g.pts].reverse()));
+    const J = or2[0][0];
+    if (!or2.every((p) => dist(p[0], J) < 1) || dist(J, A) <= 6) continue;
+    let pick = null;
+    or2.forEach((pts, i) => endRegion(pts, 400, 2).forEach((x) => {
+      const d = dist(x.p, A);
+      if (!pick || d < pick.d) pick = { d, i, x };
+    }));
+    if (!pick || pick.d >= 25 || dist(or2[pick.i][0], pick.x.p) <= 4) continue;
+    const oj = or2[pick.i], sg = pick.x.seg, X = pick.x.p;
+    const back = oj.slice(0, sg + 1).reverse(); // du quai vers l'ancien point d'arrêt
+    ends.forEach(({ g, atStart }, i) => {
+      const pts = i === pick.i ? [X, ...oj.slice(sg + 1)] : [X, ...back, ...or2[i].slice(1)];
+      g.pts = atStart ? pts : pts.reverse();
+    });
+    slid++;
+  }
+  console.log(`Raccord en gare : ${snapped} arrêts sur la voie réelle (${moved} extrémités de tronçon déplacées, ${slid} arrêts glissés jusqu'au milieu de leur quai)`);
 }
 
 /**
@@ -346,7 +380,7 @@ function snapStations(chosen, ctx, stations, anchors = new Map()) {
  * d'un tronçon de la ligne (≤ 20 m de l'axe, même orientation à 25° près). Renvoie le
  * milieu du quai, qui devient le point d'arrêt des trains.
  */
-function platformAnchors(chosen, platforms, stations) {
+function platformAnchors(chosen, platforms, stations, depth = null) {
   const C = 0.003, grid = new Map();
   const plats = [];
   for (const w of platforms) {
@@ -356,7 +390,10 @@ function platformAnchors(chosen, platforms, stations) {
     for (const p of pts) for (const q of pts) { const d = dist(p, q); if (d > best) { best = d; a = p; b = q; } }
     if (best < 20 || best > 450) continue; // pas un quai de train
     const c = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-    const pl = { c, len: best, brg: Math.atan2(b[1] - a[1], (b[0] - a[0]) * Math.cos(rad(c[1]))), metro: w.tags.subway === 'yes' || w.tags.railway === 'platform' && /m[ée]tro/i.test(w.tags.name || '') };
+    const num = (v) => { const n = parseFloat(String(v ?? '').split(';')[0]); return Number.isFinite(n) ? n : null; };
+    // niveau du quai : < 0 en souterrain (level, layer, tunnel), sinon en surface ou en hauteur
+    const lvl = num(w.tags.level) ?? num(w.tags.layer) ?? (w.tags.tunnel === 'yes' || w.tags.location === 'underground' ? -1 : 0);
+    const pl = { c, len: best, lvl, brg: Math.atan2(b[1] - a[1], (b[0] - a[0]) * Math.cos(rad(c[1]))) };
     plats.push(pl);
     const k = Math.floor(c[0] / C) + ':' + Math.floor(c[1] / C);
     if (!grid.has(k)) grid.set(k, []); grid.get(k).push(pl);
@@ -367,28 +404,43 @@ function platformAnchors(chosen, platforms, stations) {
     if (!byStation.has(k)) byStation.set(k, []);
     byStation.get(k).push(g.pts);
   }
+  // gares de chaque ligne : un quai appartient à la gare de la ligne dont il est le plus proche
+  const lineStations = new Map();
+  for (const k of byStation.keys()) { const [l, st] = k.split('|'); if (!lineStations.has(l)) lineStations.set(l, []); if (stations[st]) lineStations.get(l).push(st); }
   const anchors = new Map();
   for (const [k, legs] of byStation) {
-    const s = stations[k.split('|')[1]];
+    const [line, stId] = k.split('|');
+    const s = stations[stId];
     if (!s) continue;
     const cx = Math.floor(s.lon / C), cy = Math.floor(s.lat / C);
     let best = null;
     for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const pl of grid.get(x + ':' + y) || []) {
       const ds = dist(pl.c, [s.lon, s.lat]);
       if (ds > 250) continue;
+      // quai d'une gare voisine de la même ligne (République vu depuis Temple…) : écarté
+      if (lineStations.get(line).some((o) => o !== stId && dist(pl.c, [stations[o].lon, stations[o].lat]) < ds)) continue;
       // le long d'un tronçon de la ligne, même orientation
-      let near = Infinity, segBrg = 0;
+      let near = Infinity, segBrg = 0, segMid = null;
       for (const pts of legs) for (let i = 0; i < pts.length - 1; i++) {
         const d = segDist(pl.c, pts[i], pts[i + 1]);
-        if (d < near) { near = d; segBrg = Math.atan2(pts[i + 1][1] - pts[i][1], (pts[i + 1][0] - pts[i][0]) * Math.cos(rad(pts[i][1]))); }
+        if (d < near) { near = d; segBrg = Math.atan2(pts[i + 1][1] - pts[i][1], (pts[i + 1][0] - pts[i][0]) * Math.cos(rad(pts[i][1]))); segMid = pts[i]; }
       }
       let da = Math.abs(pl.brg - segBrg) % Math.PI; if (da > Math.PI / 2) da = Math.PI - da;
       if (near > 20 || da > 0.44) continue;
+      // même niveau que la voie : quai souterrain pour une voie en tunnel, et inversement
+      // (Gare de Lyon : quais grandes lignes en surface, RER A et RER D sous terre)
+      const z = depth ? depth(line)(pl.c, segBrg) : null;
+      if (z != null && (z < -3) !== (pl.lvl < 0)) continue;
       const score = near * 3 + ds;
-      if (!best || score < best.score) best = { pl, score };
+      if (!best || score < best.score) best = { pl, score, near };
     }
-    if (best) anchors.set(k, best.pl.c);
+    if (best) anchors.set(k, best);
   }
+  // un quai sert une seule ligne : s'il a été retenu pour plusieurs (RER A et RER D, voies
+  // voisines à Gare de Lyon), il revient à celle dont la voie est la plus proche
+  const owner = new Map();
+  for (const [k, b] of anchors) { const o = owner.get(b.pl); if (!o || b.near < anchors.get(o).near) owner.set(b.pl, k); }
+  for (const [k, b] of [...anchors]) { if (owner.get(b.pl) !== k && k.split('|')[1] === owner.get(b.pl).split('|')[1]) anchors.delete(k); else anchors.set(k, b.pl); }
   console.log(`Quais OSM : ${plats.length} lus, ${anchors.size} arrêts placés au milieu de leur quai`);
   return anchors;
 }
@@ -433,11 +485,16 @@ function cleanJunctions(chosen) {
   }
   for (const ends of byStation.values()) {
     if (ends.length < 2) continue;
+    // seulement un vrai éperon (≤ 100 m) : à un terminus, tous les tronçons partent dans le
+    // même sens sur la même voie pendant des kilomètres, ce n'est pas un éperon
+    let trimmed = 0;
     for (let guard = 0; guard < 20; guard++) {
       const or = ends.map(({ g, atStart }) => (atStart ? g.pts : [...g.pts].reverse()));
       if (or.some((p) => p.length < 3)) break;
       const s0 = or[0][1];
       if (!or.every((p) => dist(p[0], or[0][0]) < 1 && dist(p[1], s0) < 3)) break;
+      trimmed += dist(or[0][0], s0);
+      if (trimmed > 100) break;
       ends.forEach(({ g, atStart }, i) => { const p = or[i].slice(1); p[0] = s0; g.pts = atStart ? p : p.reverse(); });
       shared++;
     }
@@ -493,10 +550,8 @@ function simplify3(pts, z, tolH, tolZ) {
  * est lissé (entrées de tunnel en pente douce). Résultat : data.elev[indice du tracé] =
  * altitude (en demi-mètres) de chaque point du tracé ; absent si le tracé reste au sol.
  */
-function elevation(data, ways) {
-  const net = new Network(data);
-  const lineOf = new Map();
-  for (const [line, idxs] of Object.entries(data.ref || {})) for (const i of idxs) if (typeof i === 'number' && !lineOf.has(i)) lineOf.set(i, line);
+/** Altitude OSM de la voie d'une ligne en un point : finder(ligne)(point, cap) → m | null. */
+function elevationFinder(net, ways) {
   const C = 0.002;
   const index = (list) => {
     const g = new Map();
@@ -538,6 +593,14 @@ function elevation(data, ways) {
     }
     return metroIdx.get(line);
   };
+  return finder;
+}
+
+function elevation(data, ways) {
+  const net = new Network(data);
+  const lineOf = new Map();
+  for (const [line, idxs] of Object.entries(data.ref || {})) for (const i of idxs) if (typeof i === 'number' && !lineOf.has(i)) lineOf.set(i, line);
+  const finder = elevationFinder(net, ways);
   data.elev = {};
   let under = 0, total = 0;
   // 1) profil de chaque tracé (un point tous les 10 m)
