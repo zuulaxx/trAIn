@@ -492,6 +492,15 @@ function elevation(data, ways) {
       return find(p, Math.atan2(b[1] - a[1], (b[0] - a[0]) * Math.cos(rad(p[1]))));
     });
     if (raw.every((z) => !z)) return enc; // au sol (ou inconnu) sur tout le tracé
+    // gare sur viaduc ou souterraine sans étiquette « pont » / « tunnel » dans OSM : un court
+    // passage « au sol » (≤ 150 m) entre deux portions au même niveau est comblé
+    for (let i = 0; i < raw.length;) {
+      if (raw[i] !== 0) { i++; continue; }
+      let j = i; while (j < raw.length && raw[j] === 0) j++;
+      const before = raw.slice(0, i).reverse().find((v) => v != null), after = raw.slice(j).find((v) => v != null);
+      if (j - i <= 15 && before && after && Math.sign(before) === Math.sign(after)) for (let k = i; k < j; k++) raw[k] = null;
+      i = j;
+    }
     // trous comblés par interpolation, puis médiane (5 points) et moyenne glissante (± 60 m)
     const known = raw.map((z, i) => (z == null ? -1 : i)).filter((i) => i >= 0);
     const filled = raw.map((z, i) => {

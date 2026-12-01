@@ -1,7 +1,7 @@
 import { Network, distance } from './network.js';
 import { LiveState, STATUS } from './live.js';
 import { vehicleIcon, arrowIcon, badgeHTML, tagIcon, glIcon, glBadgeHTML } from './icons.js';
-import { TrainLayer, footprint, visualLengths } from './models.js';
+import { TrainLayer, footprint, visualLengths, verticalScale } from './models.js';
 import { railOffsetExpr, RAIL_PX } from './tracks.js';
 import { Mainline, CATS, BRANDS, STOCK } from './mainline.js';
 import { MainlineLayer, glFootprint, consistSVG } from './mainline-models.js';
@@ -140,16 +140,40 @@ const glShort = (tr) => (tr.cat === 'ter' ? 'TER' : CATS[tr.cat].short);
 const glBadge = (tr, cls = '') => glBadgeHTML(glShort(tr), tr.color, cls);
 const glTitle = (tr) => (tr.cat === 'ter' ? `TER ${BRANDS[tr.brand]?.label || ''}` : CATS[tr.cat].label) + ' ' + tr.num;
 
+/** Découpe un tracé en portions au sol / hors sol (|altitude| ≥ 1,5 m). */
+function splitByDepth(pts, z) {
+  if (!z) return [{ coords: pts, deep: false }];
+  const out = [];
+  let cur = null;
+  for (let i = 0; i < pts.length; i++) {
+    const deep = Math.abs(z[i]) >= 1.5;
+    if (cur && cur.deep === deep) { cur.coords.push(pts[i]); continue; }
+    if (cur) { cur.coords.push(pts[i]); out.push(cur); } // sommet commun : pas de trou
+    cur = { deep, coords: [pts[i]] };
+  }
+  if (cur && cur.coords.length > 1) out.push(cur);
+  return out;
+}
+
+/** Opacité d'un tracé : portions hors sol estompées en vue 3D (la voie est dessinée en relief). */
+function lineOpacity(base) {
+  return ['interpolate', ['linear'], ['zoom'], MODEL_Z - 0.5, base, MODEL_Z, ['case', ['get', 'deep'], ['*', base, 0.3], base]];
+}
+
 function addNetworkLayers() {
   if (gl) addMainlineLayers();
   // Tracés
   // Tracés : deux voies parallèles par ligne (une par sens), écartées à partir du
   // zoom 12 ; les rames roulent chacune sur la sienne (voir tracks.js)
+  // Portions souterraines ou sur viaduc (« deep ») : en vue 3D, la voie est dessinée en
+  // relief à son altitude (depth.js) ; au sol, le tracé reste visible, estompé.
   const features = [];
   for (const line of net.lineList) {
-    for (const coords of net.lineGeometries(line.id)) {
-      for (const side of [-1, 1]) {
-        features.push({ type: 'Feature', properties: { line: line.id, color: line.color, mode: line.mode, sort: 100 - line.order, side }, geometry: { type: 'LineString', coordinates: coords } });
+    for (const { pts, z } of net.lineGeometries3(line.id)) {
+      for (const { coords, deep } of splitByDepth(pts, z)) {
+        for (const side of [-1, 1]) {
+          features.push({ type: 'Feature', properties: { line: line.id, color: line.color, mode: line.mode, sort: 100 - line.order, side, deep }, geometry: { type: 'LineString', coordinates: coords } });
+        }
       }
     }
   }
@@ -163,7 +187,7 @@ function addNetworkLayers() {
     14.5, byMode(RAIL_PX.metro * 1.2 + add, RAIL_PX.rer * 1.2 + add), 17.13, byMode(RAIL_PX.metro * 1.2 + add, RAIL_PX.rer * 1.2 + add),
     22, byMode((RAIL_PX.metro * 1.2 + add) * grow, (RAIL_PX.rer * 1.2 + add) * grow)];
   const offset = railOffsetExpr();
-  map.addLayer({ id: 'lines-casing', type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'sort'] }, paint: { 'line-color': '#ffffff', 'line-width': width(3), 'line-offset': offset, 'line-opacity': 0.9 } });
+  map.addLayer({ id: 'lines-casing', type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'sort'] }, paint: { 'line-color': '#ffffff', 'line-width': width(3), 'line-offset': offset, 'line-opacity': lineOpacity(0.9) } });
   map.addLayer({ id: 'lines', type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'sort'] }, paint: { 'line-color': ['get', 'color'], 'line-width': width(0), 'line-offset': offset } });
 
   // Gares
@@ -236,7 +260,10 @@ function addNetworkLayers() {
   }
   map.addSource('veh-hit', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   map.addLayer({ id: 'veh-hit', type: 'fill', source: 'veh-hit', minzoom: MODEL_Z, paint: { 'fill-color': '#000', 'fill-opacity': 0 } });
+  trainLayer.net = net;
+  trainLayer.elevAt = (line, lon, lat) => net.elevAt(line, lon, lat);
   map.addLayer(trainLayer);
+  trainLayer.depth?.filter(modes, highlight);
   map.addLayer(glLayer);
   map.addLayer({
     id: 'veh-arrow', type: 'symbol', source: 'vehicles', filter: ['==', ['get', 'moving'], true], maxzoom: MODEL_Z,
@@ -281,8 +308,9 @@ function applyFilters() {
   const lineF = ['all', ['in', ['get', 'mode'], m], ...(highlight ? [['==', ['get', 'line'], highlight]] : [])];
   map.setFilter('lines', ['in', ['get', 'mode'], m]);
   map.setFilter('lines-casing', ['in', ['get', 'mode'], m]);
-  map.setPaintProperty('lines', 'line-opacity', highlight ? ['case', ['==', ['get', 'line'], highlight], 1, 0.12] : 1);
-  map.setPaintProperty('lines-casing', 'line-opacity', highlight ? ['case', ['==', ['get', 'line'], highlight], 0.9, 0] : 0.9);
+  map.setPaintProperty('lines', 'line-opacity', lineOpacity(highlight ? ['case', ['==', ['get', 'line'], highlight], 1, 0.12] : 1));
+  map.setPaintProperty('lines-casing', 'line-opacity', lineOpacity(highlight ? ['case', ['==', ['get', 'line'], highlight], 0.9, 0] : 0.9));
+  trainLayer.depth?.filter(modes, highlight);
   for (const id of GL_LAYERS) {
     if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', modes.has('gl') ? 'visible' : 'none');
   }
@@ -311,6 +339,20 @@ function uncMeters(s, line) {
   return Math.min(1500, Math.round(s.unc * SPEED[line.mode]));
 }
 
+/**
+ * Point au sol que l'on voit au même endroit de l'écran qu'un point en altitude : une
+ * rame souterraine est dessinée plus bas quand la carte est inclinée, son étiquette et
+ * sa zone de clic (couches MapLibre, au sol) sont placées là où on la voit.
+ */
+function screenGround(M, ll, alt) {
+  const m = maplibregl.MercatorCoordinate.fromLngLat(ll, alt);
+  const x = M[0] * m.x + M[4] * m.y + M[8] * m.z + M[12], y = M[1] * m.x + M[5] * m.y + M[9] * m.z + M[13], w = M[3] * m.x + M[7] * m.y + M[11] * m.z + M[15];
+  if (w <= 1e-9) return ll;
+  const t = map.transform;
+  const g = map.unproject([((x / w + 1) / 2) * t.width, ((1 - y / w) / 2) * t.height]);
+  return Number.isFinite(g.lng) ? [g.lng, g.lat] : ll;
+}
+
 let lastUpdate = 0;
 function updateVehicles(force = false) {
   if (!live || !map.getSource('vehicles')) return;
@@ -326,8 +368,10 @@ function updateVehicles(force = false) {
   const trains3d = [];
   let selPos = null;
   // zone visible (élargie) : on ne construit les maquettes que là où on regarde
-  let bounds = null;
+  let bounds = null, M = null;
+  const vz = verticalScale(zoom);
   if (models) {
+    M = map.transform.customLayerMatrix();
     const b = map.getBounds();
     const dx = (b.getEast() - b.getWest()) * 0.25, dy = (b.getNorth() - b.getSouth()) * 0.25;
     bounds = [b.getWest() - dx, b.getSouth() - dy, b.getEast() + dx, b.getNorth() + dy];
@@ -339,6 +383,11 @@ function updateVehicles(force = false) {
     if (isSel) selPos = s;
     const halo = isSel ? 'sel' : s.stopped ? 'stop' : s.delay >= 120 ? 'delay' : '';
     const props = { id: j.id, line: j.line, mode: line.mode };
+    const inView = models && s.lon > bounds[0] && s.lon < bounds[2] && s.lat > bounds[1] && s.lat < bounds[3];
+    // rame en souterrain ou sur viaduc (vue 3D) : étiquette et clic là où elle est dessinée
+    const alt = inView ? net.elevAt(j.line, s.lon, s.lat) * vz : 0;
+    const lift = Math.abs(alt) > 0.5 ? (ll) => screenGround(M, ll, alt) : null;
+    s.view = lift ? lift([s.lon, s.lat]) : [s.lon, s.lat];
     features.push({
       type: 'Feature',
       properties: {
@@ -347,11 +396,12 @@ function updateVehicles(force = false) {
         um: uncMeters(s, line),
         rank: isSel ? 100 : MODE_RANK[line.mode], label: '→ ' + j.dest,
       },
-      geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
+      geometry: { type: 'Point', coordinates: s.view },
     });
-    if (models && s.lon > bounds[0] && s.lon < bounds[2] && s.lat > bounds[1] && s.lat < bounds[3] && (!highlight || j.line === highlight)) {
+    if (inView && (!highlight || j.line === highlight)) {
       trains3d.push({ s, line, selected: isSel });
-      hits.push({ type: 'Feature', properties: props, geometry: { type: 'Polygon', coordinates: [footprint(s, line, zoom)] } });
+      const fp = footprint(s, line, zoom);
+      hits.push({ type: 'Feature', properties: props, geometry: { type: 'Polygon', coordinates: [lift ? fp.map(lift) : fp] } });
     }
   }
   // Grandes lignes
@@ -391,7 +441,7 @@ function updateVehicles(force = false) {
   if (selected?.type === 'vehicle') {
     if (selPos) {
       lastVehiclePos = { lon: selPos.lon, lat: selPos.lat, line: live.journeys.get(selected.id)?.line };
-      if (follow && !followFlying()) map.easeTo({ center: [selPos.lon, selPos.lat], offset: viewOffset(), duration: 200, easing: (x) => x });
+      if (follow && !followFlying()) map.easeTo({ center: selPos.view || [selPos.lon, selPos.lat], offset: viewOffset(), duration: 200, easing: (x) => x });
     }
   }
 }
@@ -799,8 +849,8 @@ function setGlRoute(id) {
   const on = !!id;
   // le reste de la carte s'estompe
   const dim = (layer, prop, normal, faded) => map.getLayer(layer) && map.setPaintProperty(layer, prop, on ? faded : normal);
-  dim('lines', 'line-opacity', highlight ? ['case', ['==', ['get', 'line'], highlight], 1, 0.12] : 1, 0.18);
-  dim('lines-casing', 'line-opacity', 0.9, 0.25);
+  dim('lines', 'line-opacity', lineOpacity(highlight ? ['case', ['==', ['get', 'line'], highlight], 1, 0.12] : 1), 0.18);
+  dim('lines-casing', 'line-opacity', lineOpacity(0.9), 0.25);
   dim('gl-rails', 'line-opacity', 0.85, 0.3);
   const self = ['==', ['get', 'id'], 'gl:' + (id || '')];
   dim('vehicles', 'icon-opacity', 1, ['case', self, 1, 0.3]);
@@ -1300,7 +1350,7 @@ async function start() {
 
 // aide au débogage depuis la console
 window.trAIn = {
-  map, get gl() { return gl; }, get live() { return live; }, get net() { return net; }, showGlStation: (u) => showGlStation(u),
+  map, trainLayer, get gl() { return gl; }, get live() { return live; }, get net() { return net; }, showGlStation: (u) => showGlStation(u),
   pickGl: (cat = 'inoui') => {
     const x = gl?.positions(nowSec()).find((y) => y.tr.cat === cat && y.s.kind === 'moving' && y.units > 1) || gl?.positions(nowSec()).find((y) => y.tr.cat === cat && y.s.kind === 'moving');
     if (x) showGlTrain(x.tr.id);
