@@ -46,6 +46,32 @@ freinage.
 - Les horaires affichés sont **exactement ceux d'IDFM**. L'heure du site est synchronisée
   sur celle du serveur, ce qui évite un décalage dû à une horloge de téléphone mal réglée.
   L'âge des données est toujours visible en haut à droite.
+- **Arrêts en station** : pour le métro, IDFM ne donne qu'une heure de passage par station
+  (arrivée = départ). L'application y ajoute une durée d'arrêt réaliste (25 s, 35 s dans les
+  grandes correspondances ; 40 s pour le RER et le Transilien), centrée sur l'heure annoncée.
+  Une rame encore à quai reste listée « À quai » dans les prochains passages, même si
+  l'heure annoncée est dépassée de quelques secondes.
+- **Pas de superposition** : deux trains ne peuvent pas occuper le même endroit d'une voie.
+  Si les heures annoncées le laissent croire (données bruitées), le train suivant est retenu
+  derrière le précédent, avant la station, comme le ferait la signalisation.
+- **Deux voies par ligne** : chaque ligne est dessinée avec ses deux voies parallèles, une
+  par sens. Les rames roulent à droite sur le réseau RATP (métro, RER A et B dans Paris) et
+  à gauche sur le réseau SNCF, comme dans la réalité. L'écart entre les voies est grossi
+  comme les rames, pour que deux trains qui se croisent restent bien distincts.
+- **Signaux réels** : le flux IDFM contient, pour une partie des passages, des observations
+  de la signalisation : « Métro à l'approche », « Métro à quai », « arrivé » (RER, Transilien).
+  Elles sont précises à quelques secondes et servent de point d'ancrage à la position.
+- **Heures du métro lissées** : les heures RATP sont arrondies à la minute. Pour chaque rame,
+  les heures annoncées de station en station sont combinées avec les temps de parcours
+  habituels (filtre de Kalman avec lissage arrière) : les erreurs d'arrondi se compensent.
+  Réglages mesurés sur les données réelles (écart moyen résiduel ≈ 3 s).
+- **Précision affichée** : la fiche d'un train indique la précision estimée de sa position
+  (« ± 80 m »), l'âge de l'information et si un signal réel a été reçu. Quand la position
+  devient incertaine (données anciennes, arrêt imprévu), une zone de présence probable,
+  à l'échelle réelle, est dessinée autour du train.
+- **Limite** : il n'existe pas de position GPS publique des métros et RER. Les données IDFM
+  sont mises à jour toutes les 1 à 2 minutes environ, avec 1 à 2 minutes de décalage : un
+  arrêt imprévu n'est visible qu'à la mise à jour suivante.
 
 ### Quota de l'API PRIM
 

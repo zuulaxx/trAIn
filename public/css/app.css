@@ -209,3 +209,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
   .panel { top: auto; left: 0; right: 0; bottom: 0; width: 100%; max-height: 62vh; border-radius: 18px 18px 0 0; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* Précision de la position d'un train */
+.precision { margin-top: 6px; font-size: 0.85em; color: #1f5f3a; }
+.precision.low { color: #9a5b00; }

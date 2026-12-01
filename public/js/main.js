@@ -1,7 +1,8 @@
 import { Network, distance } from './network.js';
 import { LiveState, STATUS } from './live.js';
 import { vehicleIcon, arrowIcon, badgeHTML, tagIcon } from './icons.js';
-import { TrainLayer, footprint } from './models.js';
+import { TrainLayer, footprint, visualLengths } from './models.js';
+import { railOffsetExpr, RAIL_PX } from './tracks.js';
 
 /* global maplibregl */
 
@@ -78,16 +79,28 @@ function addBuildings() {
 
 function addNetworkLayers() {
   // Tracés
+  // Tracés : deux voies parallèles par ligne (une par sens), écartées à partir du
+  // zoom 12 ; les rames roulent chacune sur la sienne (voir tracks.js)
   const features = [];
   for (const line of net.lineList) {
     for (const coords of net.lineGeometries(line.id)) {
-      features.push({ type: 'Feature', properties: { line: line.id, color: line.color, mode: line.mode, sort: 100 - line.order }, geometry: { type: 'LineString', coordinates: coords } });
+      for (const side of [-1, 1]) {
+        features.push({ type: 'Feature', properties: { line: line.id, color: line.color, mode: line.mode, sort: 100 - line.order, side }, geometry: { type: 'LineString', coordinates: coords } });
+      }
     }
   }
   map.addSource('lines', { type: 'geojson', data: { type: 'FeatureCollection', features } });
-  const width = (k) => ['interpolate', ['linear'], ['zoom'], 9, ['case', ['==', ['get', 'mode'], 'metro'], 1.6 * k, 2.4 * k], 12, ['case', ['==', ['get', 'mode'], 'metro'], 3.6 * k, 4.8 * k], 15, ['case', ['==', ['get', 'mode'], 'metro'], 7 * k, 9 * k], 18, ['case', ['==', ['get', 'mode'], 'metro'], 12 * k, 14 * k]];
-  map.addLayer({ id: 'lines-casing', type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'sort'] }, paint: { 'line-color': '#ffffff', 'line-width': width(1.7), 'line-opacity': 0.9 } });
-  map.addLayer({ id: 'lines', type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'sort'] }, paint: { 'line-color': ['get', 'color'], 'line-width': width(1) } });
+  // Largeur d'une voie : plus étroite que l'écart entre les deux voies pour qu'on
+  // les distingue (liseré blanc entre elles), puis grandit avec la carte.
+  const byMode = (m, r) => ['case', ['==', ['get', 'mode'], 'metro'], m, r];
+  const grow = Math.pow(2, 22 - 17.13);
+  const width = (add) => ['interpolate', ['exponential', 2], ['zoom'],
+    9, byMode(1.6 + add * 0.5, 2.4 + add * 0.5), 12, byMode(3.6 + add, 4.8 + add),
+    14.5, byMode(RAIL_PX.metro * 1.2 + add, RAIL_PX.rer * 1.2 + add), 17.13, byMode(RAIL_PX.metro * 1.2 + add, RAIL_PX.rer * 1.2 + add),
+    22, byMode((RAIL_PX.metro * 1.2 + add) * grow, (RAIL_PX.rer * 1.2 + add) * grow)];
+  const offset = railOffsetExpr();
+  map.addLayer({ id: 'lines-casing', type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'sort'] }, paint: { 'line-color': '#ffffff', 'line-width': width(3), 'line-offset': offset, 'line-opacity': 0.9 } });
+  map.addLayer({ id: 'lines', type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'sort'] }, paint: { 'line-color': ['get', 'color'], 'line-width': width(0), 'line-offset': offset } });
 
   // Gares
   const st = Object.values(net.stations).map((s) => {
@@ -127,6 +140,17 @@ function addNetworkLayers() {
   }
   map.addImage('train-arrow', arrowIcon(), { pixelRatio: 2 });
   map.addSource('vehicles', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  // Zone de présence probable (au sol, en mètres réels) quand la position est incertaine
+  const mpp = (z) => (40075016.686 * Math.cos((48.86 * Math.PI) / 180)) / (512 * Math.pow(2, z));
+  map.addLayer({
+    id: 'veh-unc', type: 'circle', source: 'vehicles', filter: ['>', ['get', 'um'], 0],
+    paint: {
+      'circle-radius': ['interpolate', ['exponential', 2], ['zoom'], 8, ['/', ['get', 'um'], mpp(8)], 22, ['/', ['get', 'um'], mpp(22)]],
+      'circle-color': ['get', 'color'], 'circle-opacity': 0.16, 'circle-blur': 0.35,
+      'circle-stroke-color': ['get', 'color'], 'circle-stroke-width': 1.5, 'circle-stroke-opacity': 0.5,
+      'circle-pitch-alignment': 'map',
+    },
+  });
   map.addLayer({
     id: 'veh-halo', type: 'circle', source: 'vehicles', filter: ['!=', ['get', 'halo'], ''],
     paint: {
@@ -197,6 +221,7 @@ function applyFilters() {
   }
   map.setFilter('veh-halo', ['all', ['!=', ['get', 'halo'], ''], lineF]);
   map.setFilter('veh-hit', lineF);
+  map.setFilter('veh-unc', ['all', ['>', ['get', 'um'], 0], lineF]);
   updateVehicles(true);
 }
 
@@ -210,6 +235,14 @@ function setIconScale(k) {
 }
 
 // ------------------------------------------------------------------ trains
+const SPEED = { metro: 9, rer: 14, train: 16 }; // vitesse moyenne (m/s) pour convertir la précision
+const UNC_SHOW = 45; // au-delà (s), la zone de présence probable est dessinée
+/** Rayon (m) de la zone où se trouve probablement le train, 0 si la position est sûre. */
+function uncMeters(s, line) {
+  if (!s.unc || s.unc < UNC_SHOW) return 0;
+  return Math.min(1500, Math.round(s.unc * SPEED[line.mode]));
+}
+
 let lastUpdate = 0;
 function updateVehicles(force = false) {
   if (!live || !map.getSource('vehicles')) return;
@@ -231,7 +264,7 @@ function updateVehicles(force = false) {
     const dx = (b.getEast() - b.getWest()) * 0.25, dy = (b.getNorth() - b.getSouth()) * 0.25;
     bounds = [b.getWest() - dx, b.getSouth() - dy, b.getEast() + dx, b.getNorth() + dy];
   }
-  for (const { j, s } of live.positions(now)) {
+  for (const { j, s } of live.positions(now, { len: models ? visualLengths(zoom) : null })) {
     const line = net.lines[j.line];
     if (!modes.has(line.mode)) continue;
     const isSel = selected?.type === 'vehicle' && selected.id === j.id;
@@ -242,7 +275,8 @@ function updateVehicles(force = false) {
       type: 'Feature',
       properties: {
         ...props, icon: (isSel ? 'vehsel-' : 'veh-') + j.line, tag: (isSel ? 'tagsel-' : 'tag-') + j.line,
-        bearing: s.bearing, moving: s.kind === 'moving' && !s.stopped, halo,
+        bearing: s.bearing, moving: s.kind === 'moving' && !s.stopped, halo, color: line.color,
+        um: uncMeters(s, line),
         rank: isSel ? 100 : MODE_RANK[line.mode], label: '→ ' + j.dest,
       },
       geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
@@ -385,7 +419,7 @@ function renderStation(id, now) {
       const dests = [...new Set(list.slice(0, n).map((x) => x.j.dest))].slice(0, 3);
       html += `<div class="dir"><h4><span class="arrow" aria-hidden="true">→</span> Direction ${esc(dests.join(' / '))}</h4>`;
       for (const { j, c, t } of list.slice(0, n)) {
-        const st = live.state(j, now);
+        const st = live.display(j, now);
         const at = st?.kind === 'station' && ids.includes(st.st);
         const cancelled = c.status === STATUS.CANCELLED;
         html += `<button class="dep${cancelled ? ' cancelled' : ''}" data-vehicle="${esc(j.id)}" aria-label="${esc(net.lineLabel(l))} vers ${esc(j.dest)}, ${at ? 'à quai' : 'départ à ' + fmt(t)}">
@@ -409,12 +443,15 @@ function renderVehicle(id, now) {
   const j = live?.journeys.get(id);
   if (!j) return `<div class="p-head"><h2 id="panel-title">Train arrivé</h2></div><div class="p-body"><p class="empty">Ce train a terminé son parcours ou n'est plus suivi.</p></div>`;
   const line = net.lines[j.line];
-  const s = live.state(j, now);
+  const s = live.display(j, now);
   let where = '';
   if (s) {
-    if (s.stopped) where = `<span class="tag bad">À l'arrêt / ralenti</span>`;
+    if (s.queued) where = `<span class="tag warn">Retenu derrière le train précédent</span> avant <b>${esc(net.stations[s.to].name)}</b>`;
+    else if (s.stopped) where = `<span class="tag bad">À l'arrêt / ralenti</span>`;
     else if (s.kind === 'station') where = `À quai à <b>${esc(net.stations[s.st].name)}</b>`;
     else where = `Entre <b>${esc(net.stations[s.from].name)}</b> et <b>${esc(net.stations[s.to].name)}</b>`;
+    const m = Math.max(10, Math.round((s.unc * SPEED[line.mode]) / 10) * 10);
+    where += `<div class="precision ${s.unc >= UNC_SHOW ? 'low' : ''}">${s.signal ? '📡 Signal réel reçu · ' : ''}Position estimée à ± ${m < 1000 ? m + ' m' : (m / 1000).toFixed(1) + ' km'}${s.unc >= UNC_SHOW ? ' (incertaine)' : ''} · info IDFM il y a ${s.age < 90 ? s.age + ' s' : Math.round(s.age / 60) + ' min'}</div>`;
   }
   const delay = live.delay(j, now);
   const stops = live.stops(j);
@@ -495,7 +532,7 @@ function showStation(id, fly = true) {
 function showVehicle(id) {
   openPanel({ type: 'vehicle', id });
   const j = live.journeys.get(id);
-  const s = j && live.state(j, nowSec());
+  const s = j && live.display(j, nowSec());
   if (s) map.flyTo({ center: [s.lon, s.lat], zoom: Math.max(map.getZoom(), 14.5), speed: 1.4 });
 }
 

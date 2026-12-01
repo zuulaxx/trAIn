@@ -78,6 +78,34 @@ test('un train retardé ne recule pas', () => {
   assert.ok(b.lon >= a.lon - 1e-9, 'le train a reculé');
 });
 
+test('métro : la rame s\'arrête en station même si IDFM ne donne qu\'une heure de passage', () => {
+  const live = new LiveState(net);
+  const t = 1_000_000;
+  // données RATP : arrivée = départ (aucune durée d'arrêt)
+  live.ingest({ t, src: t, j: [['RATP:1', 'L1', 'Charlie', '', 'A', [['SP:B', 100, 100, 0, '', null, null], ['SP:C', 230, 230, 0, '', null, null]]]] });
+  const j = [...live.journeys.values()][0];
+  for (const dt of [90, 100, 120]) assert.equal(live.state(j, t + dt).kind, 'station', `à quai à t+${dt}`);
+  assert.equal(live.state(j, t + 160).kind, 'moving');
+  // la gare est toujours proposée tant que la rame est à quai, même après l'heure annoncée
+  const dep = live.departures(['B'], t + 115).get('L1');
+  assert.ok(dep && [...dep.values()][0][0].atPlatform, 'rame à quai listée');
+});
+
+test('deux trains ne se superposent pas : le suivant est retenu derrière', () => {
+  const live = new LiveState(net);
+  const t = 1_000_000;
+  live.ingest({ t, src: t, j: [
+    ['SNCF:1', 'L1', 'Charlie', '', 'A', [['SP:A', -200, -150, 0, '', null, null], ['SP:B', 50, 140, 0, '', null, null], ['SP:C', 250, 250, 0, '', null, null]]],
+    // données incohérentes : le second train arriverait en B pendant que le premier y est encore
+    ['SNCF:2', 'L1', 'Charlie', '', 'A', [['SP:A', 0, 10, 0, '', null, null], ['SP:B', 110, 170, 0, '', null, null], ['SP:C', 300, 300, 0, '', null, null]]],
+  ] });
+  const pos = live.positions(t + 100);
+  const a = pos.find((x) => x.j.id === 'SNCF:1').s, b = pos.find((x) => x.j.id === 'SNCF:2').s;
+  assert.equal(a.st, 'B');
+  assert.ok(b.queued, 'le second train attend');
+  assert.ok(Math.abs(a.lon - b.lon) * 111320 * Math.cos(48.85 * Math.PI / 180) >= 239, 'espacement minimal');
+});
+
 test('recherche insensible aux accents et lignes', () => {
   assert.equal(net.search('charlie')[0].id, 'C');
   assert.equal(net.search('RER A')[0].id, 'L1');
