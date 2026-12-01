@@ -90,8 +90,11 @@ Visiteurs ──► Cloudflare Worker (gratuit)  ──►  Serveur temps réel 
 
 - **Render** fait le travail lourd : il interroge IDFM et trie le flux de 57 Mo. L'offre gratuite
   de Cloudflare ne le permet pas (10 ms de calcul maximum).
-- **Cloudflare** sert le site et relaie les données avec un cache de 10 s : tous les visiteurs
-  partagent la même réponse.
+- **Cloudflare** sert le site et relaie les données : il garde la dernière version et, toutes
+  les 10 s au plus, demande à Render si elle a changé. Render ne renvoie les ≈ 230 Ko que
+  lorsque les données sont nouvelles, toutes les 1 à 2 min ; sinon il répond « inchangé » en
+  quelques octets. Cela préserve le quota de bande passante gratuit de Render (100 Go/mois).
+  Si Render redémarre, Cloudflare continue de servir la dernière version.
 - Toutes les 10 minutes, entre 5h et 2h, Cloudflare appelle le serveur pour qu'il ne se mette
   pas en veille. Ce maintien en éveil ne consomme aucun appel IDFM.
 - Le serveur n'interroge IDFM que lorsque quelqu'un regarde le site, ce qui économise le quota.
@@ -118,9 +121,14 @@ Visiteurs ──► Cloudflare Worker (gratuit)  ──►  Serveur temps réel 
 4. Ouvrez `https://train.<votre-compte>.workers.dev`. Le premier chargement peut prendre une
    trentaine de secondes, le temps que le serveur récupère les premières données.
 
-Vérification : `https://train.<votre-compte>.workers.dev/api/status` affiche l'heure du dernier
-appel IDFM (`lastFetch`). Une erreur 403 signifie que les deux `ACCESS_TOKEN` diffèrent. Une
-erreur 401 dans `lastError` signifie que la clé PRIM est incorrecte.
+Vérification : `https://train.<votre-compte>.workers.dev/api/status` affiche :
+- l'état de la configuration du Worker (`accessToken` : configuré ou ABSENT) ;
+- l'heure du dernier appel IDFM (`lastFetch`) ;
+- le volume envoyé par Render depuis son démarrage (`traffic`).
+
+« Accès refusé » signifie que l'`ACCESS_TOKEN` est absent ou différent de celui de Render.
+Ajoutez-le bien en type **Secret** et non Texte. Une erreur 401 dans `lastError` signifie que la
+clé PRIM est incorrecte.
 
 ## Fiabilité des tracés
 

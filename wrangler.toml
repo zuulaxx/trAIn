@@ -1,6 +1,8 @@
 name = "train"
 main = "worker/index.mjs"
 compatibility_date = "2025-06-01"
+# Conserve les variables ajoutées dans le tableau de bord Cloudflare lors des déploiements
+keep_vars = true
 
 # Fonctionne avec l'offre gratuite de Cloudflare : le traitement lourd du flux
 # IDFM est fait par le serveur temps réel (voir render.yaml et le README).

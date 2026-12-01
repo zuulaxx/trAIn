@@ -41,6 +41,8 @@ if (!API_KEY && !DEMO_FILE) {
 }
 
 let live = null; // { json, gz, t }
+// Volume envoyé depuis le démarrage (suivi du quota de bande passante de l'hébergeur)
+const traffic = { since: new Date().toISOString(), full: 0, notModified: 0, bytes: 0 };
 let lastFetch = 0, lastClient = 0, fetching = null, lastError = null;
 
 async function refresh(force = false) {
@@ -96,7 +98,8 @@ const server = http.createServer(async (req, res) => {
   }
   if ((url.pathname === '/api/live' || url.pathname === '/api/status') && ACCESS_TOKEN && req.headers['x-access-token'] !== ACCESS_TOKEN) {
     res.writeHead(403, { 'content-type': 'application/json' });
-    return res.end(JSON.stringify({ error: 'Accès refusé' }));
+    const got = req.headers['x-access-token'];
+    return res.end(JSON.stringify({ error: got ? 'Accès refusé : ACCESS_TOKEN différent de celui du serveur' : 'Accès refusé : ACCESS_TOKEN absent (à ajouter en Secret dans le Worker Cloudflare)' }));
   }
   if (url.pathname === '/api/live') {
     lastClient = Date.now();
@@ -106,12 +109,28 @@ const server = http.createServer(async (req, res) => {
       await Promise.race([refresh(true), new Promise((r) => setTimeout(r, 8000))]);
     }
     if (!live) return send(res, req, 503, JSON.stringify({ loading: !lastError, error: lastError || 'Chargement des données temps réel en cours…' }), 'application/json');
-    const headers = { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-server-time': String(Date.now()) };
-    if (/\bgzip\b/.test(req.headers['accept-encoding'] || '')) { res.writeHead(200, { ...headers, 'content-encoding': 'gzip' }); return res.end(live.gz); }
+    // ETag = horodatage des données : si le demandeur (le Worker Cloudflare) a déjà
+    // cette version, on répond « inchangé » (304, quelques octets) au lieu de 230 Ko.
+    const etag = `"${live.t}"`;
+    const headers = { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-server-time': String(Date.now()), etag };
+    if (req.headers['if-none-match'] === etag) {
+      traffic.notModified++;
+      res.writeHead(304, headers); return res.end();
+    }
+    traffic.full++;
+    if (/\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+      traffic.bytes += live.gz.length;
+      res.writeHead(200, { ...headers, 'content-encoding': 'gzip' }); return res.end(live.gz);
+    }
+    traffic.bytes += live.json.length;
     res.writeHead(200, headers); return res.end(live.json);
   }
   if (url.pathname === '/api/status') {
-    return send(res, req, 200, JSON.stringify({ lastFetch, lastError, age: live ? Math.round(Date.now() / 1000 - live.t) : null }), 'application/json');
+    return send(res, req, 200, JSON.stringify({
+      ok: true, lastFetch: lastFetch ? new Date(lastFetch).toISOString() : null, lastError,
+      age: live ? Math.round(Date.now() / 1000 - live.t) : null,
+      traffic: { ...traffic, megabytes: Math.round(traffic.bytes / 1e5) / 10 },
+    }), 'application/json');
   }
   // Fichiers statiques
   let p = decodeURIComponent(url.pathname);
