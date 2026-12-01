@@ -16,6 +16,7 @@
  */
 import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
 import { RAIL_PX } from './tracks.js';
+import { StationLayer } from './stations3d.js';
 
 /* global maplibregl */
 
@@ -80,6 +81,8 @@ export class TrackDepth {
     for (const m of [this.matCasing, this.matRail, this.matCurtain]) { m.uniforms.uK = this.uniforms.uK; m.uniforms.uZ = this.uniforms.uZ; }
     this.byLine = new Map();
     for (const line of net.lineList) this.buildLine(line);
+    // stations en 3D (quais, voûte…), reconstruites pour la zone visible
+    this.stations = new StationLayer(net, this);
   }
 
   toLocal(p) {
@@ -170,6 +173,7 @@ export class TrackDepth {
       const on = modes.has(line.mode) && (!highlight || highlight === line.id);
       for (const m of set) m.visible = on;
     }
+    this.stations?.filter(modes, highlight);
   }
 
   /**

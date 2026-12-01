@@ -441,6 +441,7 @@ export class TrainLayer {
     const { w: uw, l: ul } = exaggeration(zoom);
     const vz = verticalScale(zoom);
     this.depth?.update(o, this.scale, zoom, vz);
+    this.depth?.stations.update(this.map, zoom, uw, vz, ul);
     const counts = {};
     const mat = new THREE.Matrix4(), q = new THREE.Quaternion(), qx = new THREE.Quaternion(), p = new THREE.Vector3(), sc = new THREE.Vector3(), color = new THREE.Color();
     const zAxis = new THREE.Vector3(0, 0, 1), xAxis = new THREE.Vector3(1, 0, 0);
@@ -515,9 +516,20 @@ export class TrainLayer {
     this.map.triggerRepaint();
   }
 
-  render(gl, matrix) {
+  render(gl, matrix, opts) {
     if (!this.origin || !this.visible) return;
-    const m = new THREE.Matrix4().fromArray(matrix);
+    let m = new THREE.Matrix4().fromArray(matrix);
+    // MapLibre place son plan lointain juste derrière le sol (1 % en vue de dessus) : tout ce
+    // qui est sous terre serait coupé et les rames souterraines disparaîtraient en 2D. On
+    // recule ce plan pour les rames et les voies en relief (même image, profondeur étendue).
+    if (opts?.projectionMatrix && opts.farZ && opts.nearZ) {
+      const P = new THREE.Matrix4().fromArray(opts.projectionMatrix);
+      const n = opts.nearZ, f = opts.farZ * 4;
+      const P2 = P.clone();
+      P2.elements[10] = -(f + n) / (f - n);
+      P2.elements[14] = (-2 * f * n) / (f - n);
+      m = P2.multiply(P.clone().invert()).multiply(m);
+    }
     const l = new THREE.Matrix4().makeTranslation(this.origin.x, this.origin.y, this.origin.z)
       .scale(new THREE.Vector3(this.scale, -this.scale, this.scale));
     this.camera.projectionMatrix = m.multiply(l);
