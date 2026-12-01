@@ -230,16 +230,16 @@ export class LiveState {
         if (wait <= j.pre.run) {
           return { kind: 'moving', from: j.pre.st, to: first.st, f: ease(1 - wait / j.pre.run), path: this.prePath(j), next: 0 };
         }
-        if (wait <= j.pre.run + 150) return { kind: 'station', st: j.pre.st, next: 0, pt: this.net.stationPt(j.pre.st) };
+        if (wait <= j.pre.run + 150) return { kind: 'station', st: j.pre.st, next: 0, ...this.onTrack(j, j.pre.st, null, true) };
         return null;
       }
       // Départ du terminus : affiché à quai 3 min avant
-      if (first.D - now <= 180) return { kind: 'station', st: first.st, idx: 0, next: 0, pt: this.net.stationPt(first.st) };
+      if (first.D - now <= 180) return { kind: 'station', st: first.st, idx: 0, next: 0, ...this.onTrack(j, first.st, 0) };
       return null;
     }
     for (let k = 0; k < r.length; k++) {
       const c = r[k];
-      if (now >= c.A && now <= c.D) return { kind: 'station', st: c.st, idx: k, next: k + 1, pt: this.net.stationPt(c.st) };
+      if (now >= c.A && now <= c.D) return { kind: 'station', st: c.st, idx: k, next: k + 1, ...this.onTrack(j, c.st, k) };
       const n = r[k + 1];
       if (n && now > c.D && now < n.A) {
         const leg = j.legs[k];
@@ -249,7 +249,7 @@ export class LiveState {
     }
     const last = r[r.length - 1];
     // Terminus réel (destination) : le train reste affiché 1 min à quai
-    if (now - last.D < 60 && this.isTerminus(j, last.st)) return { kind: 'station', st: last.st, idx: r.length - 1, next: r.length, pt: this.net.stationPt(last.st), terminus: true };
+    if (now - last.D < 60 && this.isTerminus(j, last.st)) return { kind: 'station', st: last.st, idx: r.length - 1, next: r.length, ...this.onTrack(j, last.st, r.length - 1), terminus: true };
     return null;
   }
 
@@ -279,10 +279,31 @@ export class LiveState {
     this.memo.set(j.id, { s: { ...s, held: false }, seen: now, heldSince: s.held ? s.heldSince : undefined, terminus: s.terminus });
     let pos;
     if (s.kind === 'moving') pos = s.path.at(s.f * s.path.length);
-    else pos = { lon: s.pt[0], lat: s.pt[1], bearing: m?.bearing ?? this.stationBearing(j, s) };
+    else pos = { lon: s.pt[0], lat: s.pt[1], bearing: s.path ? s.path.at(s.f * s.path.length + (s.f ? -1 : 1)).bearing : m?.bearing ?? this.stationBearing(j, s) };
     if (s.kind === 'moving') this.memo.get(j.id).bearing = pos.bearing;
     else if (m?.bearing != null) this.memo.get(j.id).bearing = m.bearing;
     return { ...s, ...pos, stopped, delay: this.delay(j, now) };
+  }
+
+  /**
+   * Train à quai : position sur le tracé de SA ligne (là où la voie passe dans
+   * la gare), et non au centre de la gare. Renvoie { pt, path, f }.
+   */
+  onTrack(j, st, idx, isPre = false) {
+    try {
+      if (isPre && j.pre) { const p = this.prePath(j); const a = p.at(0); return { pt: [a.lon, a.lat], path: p, f: 0 }; }
+      if (idx != null && j.legs[idx]) { const p = this.legPath(j, j.legs[idx]); const a = p.at(0); return { pt: [a.lon, a.lat], path: p, f: 0 }; }
+      if (idx != null && idx > 0 && j.legs[idx - 1]) { const p = this.legPath(j, j.legs[idx - 1]); const a = p.at(p.length); return { pt: [a.lon, a.lat], path: p, f: 1 }; }
+      if (j.pre) { const p = this.prePath(j); const a = p.at(p.length); return { pt: [a.lon, a.lat], path: p, f: 1 }; }
+      // aucun tronçon connu (ex. rame au terminus) : n'importe quelle mission de la ligne passant par la gare
+      for (const p of this.net.byLine[j.line] || []) {
+        const i = p.pos.get(st);
+        if (i === undefined) continue;
+        if (i < p.st.length - 1) { const path = this.net.patternPath(p, i, i + 1); const a = path.at(0); return { pt: [a.lon, a.lat], path, f: 0 }; }
+        if (i > 0) { const path = this.net.patternPath(p, i - 1, i); const a = path.at(path.length); return { pt: [a.lon, a.lat], path, f: 1 }; }
+      }
+    } catch { /* géométrie indisponible */ }
+    return { pt: this.net.stationPt(st) };
   }
 
   /** Cap d'un train à quai : direction de la voie vers la gare suivante. */

@@ -98,3 +98,60 @@ export function badgeHTML(line, cls = '') {
   const title = line.mode === 'metro' ? `Métro ${line.name}` : line.mode === 'rer' ? `RER ${line.name}` : `Ligne ${line.name}`;
   return `<span class="badge ${line.mode} ${cls}" style="background:${line.color};color:${line.text}" role="img" aria-label="${title}" title="${title}">${label}</span>`;
 }
+
+/**
+ * Étiquette au-dessus d'une rame 3D, comme la signalétique IDFM :
+ * pictogramme du mode (M / RER / Train) + pastille de ligne, avec une pointe
+ * qui désigne la rame.
+ */
+export function tagIcon(line, { selected = false } = {}) {
+  const S = 44, pad = 6, gap = 5, tip = 10;
+  const W = pad + S + gap + S + pad, Hh = pad + S + pad;
+  const c = document.createElement('canvas');
+  c.width = (W + 8) * PR; c.height = (Hh + tip + 8) * PR;
+  const ctx = c.getContext('2d');
+  ctx.scale(PR, PR);
+  const x0 = 4, y0 = 3;
+  // panneau + pointe
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.4)'; ctx.shadowBlur = 5; ctx.shadowOffsetY = 2;
+  ctx.beginPath();
+  ctx.roundRect(x0, y0, W, Hh, 12);
+  ctx.moveTo(x0 + W / 2 - 9, y0 + Hh - 1);
+  ctx.lineTo(x0 + W / 2, y0 + Hh + tip);
+  ctx.lineTo(x0 + W / 2 + 9, y0 + Hh - 1);
+  ctx.closePath();
+  ctx.fillStyle = selected ? '#0b1f3a' : '#ffffff';
+  ctx.fill();
+  ctx.restore();
+  // pictogramme du mode (fond sombre, comme sur les plans IDFM)
+  const mx = x0 + pad, my = y0 + pad;
+  ctx.beginPath();
+  if (line.mode === 'metro') ctx.arc(mx + S / 2, my + S / 2, S / 2, 0, Math.PI * 2);
+  else ctx.roundRect(mx, my, S, S, 9);
+  ctx.fillStyle = selected ? '#ffffff' : '#0b1f3a';
+  ctx.fill();
+  ctx.fillStyle = selected ? '#0b1f3a' : '#ffffff';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const font = (px) => `800 ${px}px system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif`;
+  if (line.mode === 'metro') { ctx.font = font(28); ctx.fillText('M', mx + S / 2, my + S / 2 + 1); }
+  else if (line.mode === 'rer') { ctx.font = font(15); ctx.fillText('RER', mx + S / 2, my + S / 2 + 1); }
+  else {
+    // pictogramme train : caisse + deux phares
+    ctx.beginPath(); ctx.roundRect(mx + 11, my + 8, S - 22, S - 18, 5); ctx.fill();
+    ctx.fillStyle = '#0b1f3a';
+    ctx.fillRect(mx + 14, my + 12, S - 28, 9);
+    ctx.beginPath(); ctx.arc(mx + 16, my + 28, 2.2, 0, 7); ctx.arc(mx + S - 16, my + 28, 2.2, 0, 7); ctx.fill();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.5; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(mx + 15, my + S - 8); ctx.lineTo(mx + 11, my + S - 3); ctx.moveTo(mx + S - 15, my + S - 8); ctx.lineTo(mx + S - 11, my + S - 3); ctx.stroke();
+  }
+  // pastille de ligne
+  const lx = mx + S + gap;
+  ctx.beginPath();
+  if (line.mode === 'metro') ctx.arc(lx + S / 2, my + S / 2, S / 2, 0, Math.PI * 2);
+  else ctx.roundRect(lx, my, S, S, 10);
+  ctx.fillStyle = line.color;
+  ctx.fill();
+  drawLabel(ctx, line, lx + S / 2, my + S / 2, S);
+  return { width: c.width, height: c.height, data: ctx.getImageData(0, 0, c.width, c.height).data };
+}

@@ -64,6 +64,20 @@ export class Path {
   }
 }
 
+// Noms utilisés sur les plans officiels IDFM quand ils diffèrent du GTFS (recherche)
+const ALIASES = {
+  'Gare Montparnasse': ['Montparnasse Bienvenüe', 'Montparnasse'],
+  'Pointe du Lac': ['Créteil - Pointe du Lac'],
+  'Neuilly - Porte Maillot': ['Porte Maillot'],
+  'Gare Saint-Lazare': ['Saint-Lazare'],
+  'Haussmann Saint-Lazare': ['Saint-Lazare'],
+  'Bibliothèque François Mitterrand': ['BnF', 'Bibliothèque Fr. Mitterrand'],
+  'Avenue du Président Kennedy Maison de Radio France': ['Radio France', 'Avenue du Président Kennedy'],
+  'Charles de Gaulle - Étoile': ['Étoile', 'Arc de Triomphe'],
+  'Gare du Nord': ['Magenta'],
+  'Gare de l\'Est': ['Magenta'],
+};
+
 export const normalize = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[-'’]/g, ' ').replace(/\s+/g, ' ').trim();
 
 export class Network {
@@ -82,7 +96,10 @@ export class Network {
     for (const p of this.patterns) (this.byLine[p.line] ||= []).push(p);
     this._shapes = new Map();
     this._seg = new Map();
-    for (const [id, s] of Object.entries(this.stations)) { s.id = id; s.key = normalize(s.name); }
+    for (const [id, s] of Object.entries(this.stations)) {
+      s.id = id; s.key = normalize(s.name);
+      s.aliases = (ALIASES[s.name] || []).map(normalize);
+    }
   }
 
   shape(idx) {
@@ -93,15 +110,64 @@ export class Network {
 
   stationPt(id) { const s = this.stations[id]; return [s.lon, s.lat]; }
 
-  /** Géométrie d'une mission entre les gares d'indice i et j. */
+  /**
+   * Géométrie d'une mission entre les gares d'indice i et j, tronçon par tronçon :
+   * tracé GTFS validé, ou tracé corrigé à partir du référentiel officiel IDFM.
+   */
+  legPoints(p, k) {
+    if (p.fix && p.fix[k] != null) return this.shape(p.fix[k]).pts;
+    if (p.sh >= 0 && p.off && p.off[k + 1] > p.off[k]) return this.shape(p.sh).slice(p.off[k], p.off[k + 1]).pts;
+    return [this.stationPt(p.st[k]), this.stationPt(p.st[k + 1])];
+  }
+
   patternPath(p, i, j) {
-    if (p.sh >= 0 && p.off) {
-      const d0 = p.off[i], d1 = p.off[j];
-      if (d1 > d0) return this.shape(p.sh).slice(d0, d1);
-    }
     const pts = [];
-    for (let k = i; k <= j; k++) pts.push(this.stationPt(p.st[k]));
-    return new Path(pts);
+    for (let k = i; k < j; k++) {
+      const leg = this.legPoints(p, k);
+      for (const q of leg) {
+        const last = pts[pts.length - 1];
+        if (!last || last[0] !== q[0] || last[1] !== q[1]) pts.push(q);
+      }
+    }
+    return new Path(pts.length ? pts : [this.stationPt(p.st[i])]);
+  }
+
+  /**
+   * Tracés à dessiner pour une ligne (sans doublons) : portions validées des
+   * tracés GTFS (fusionnées) et tracés corrigés.
+   */
+  lineGeometries(line) {
+    // Tracé officiel IDFM de la ligne + tronçons sur voies partagées
+    if (this.data.ref?.[line]) {
+      return [...this.data.ref[line], ...(this.data.extra?.[line] || [])].map(decodePolyline);
+    }
+    return this.lineGeometriesFromPatterns(line);
+  }
+
+  lineGeometriesFromPatterns(line) {
+    const ranges = new Map();
+    const fixes = new Set();
+    for (const p of this.byLine[line] || []) {
+      for (let k = 0; k < p.st.length - 1; k++) {
+        if (p.fix && p.fix[k] != null) { fixes.add(p.fix[k]); continue; }
+        if (p.sh >= 0 && p.off && p.off[k + 1] > p.off[k]) {
+          if (!ranges.has(p.sh)) ranges.set(p.sh, []);
+          ranges.get(p.sh).push([p.off[k], p.off[k + 1]]);
+        }
+      }
+    }
+    const out = [];
+    for (const [sh, rs] of ranges) {
+      rs.sort((a, b) => a[0] - b[0]);
+      let cur = null;
+      for (const r of rs) {
+        if (cur && r[0] <= cur[1] + 1) cur[1] = Math.max(cur[1], r[1]);
+        else { if (cur) out.push(this.shape(sh).slice(cur[0], cur[1]).pts); cur = [...r]; }
+      }
+      if (cur) out.push(this.shape(sh).slice(cur[0], cur[1]).pts);
+    }
+    for (const f of fixes) out.push(this.shape(f).pts);
+    return out;
   }
 
   /**
@@ -162,7 +228,8 @@ export class Network {
       if (name === lineQ || label.startsWith(n) || (n.length > 2 && label.includes(n))) res.push({ type: 'line', id: l.id, score: name === lineQ ? 0 : 1 });
     }
     for (const s of Object.values(this.stations)) {
-      const i = s.key.indexOf(n);
+      let i = s.key.indexOf(n);
+      if (i < 0 && s.aliases.some((a) => a.startsWith(n))) i = 0;
       if (i < 0) continue;
       const score = (i === 0 ? 2 : s.key[i - 1] === ' ' ? 3 : 4) + s.key.length / 1000 - s.lines.length / 100;
       res.push({ type: 'station', id: s.id, score });

@@ -3,8 +3,16 @@
 Carte 3D d'Île-de-France qui montre **en temps réel** tous les métros, RER et trains
 Transilien, avec leurs couleurs et pictogrammes officiels.
 
-- **Rames 3D** aux couleurs de la ligne, surdimensionnées et lisibles, qui avancent sur le
-  tracé réel des voies. En vue éloignée, ce sont de grandes pastilles (numéro ou lettre de ligne).
+- **Rames 3D réalistes** (three.js), peintes aux couleurs de leur ligne. Chaque mode a son
+  propre modèle :
+  - métro : caisse arrondie, grand pare-brise, 4 portes par face ;
+  - RER : deux niveaux, nez incliné, pantographe ;
+  - Transilien : long nez profilé.
+
+  Toutes ont des vitres, des portes, des bogies avec roues, des phares blancs à l'avant et des
+  feux rouges à l'arrière. Elles roulent sur le tracé réel de leur ligne et restent visibles
+  même en souterrain. Une étiquette au-dessus de chaque rame donne le mode et la ligne. En
+  vue éloignée, les trains deviennent de grandes pastilles.
 - **Clic sur une gare** : les prochains passages dans les deux sens, pour chaque ligne,
   avec le quai, le code mission (RER) et les retards ou suppressions.
 - **Clic sur un train** : toutes les gares qu'il dessert, avec l'heure d'arrivée prévue à
@@ -103,6 +111,29 @@ reste secrète côté serveur.
 
 4. Les données temps réel apparaissent après la première exécution du Cron, en moins
    d'une minute. Pour vérifier l'état : `https://<votre-worker>/api/status`.
+
+## Fiabilité des tracés
+
+Les tracés GTFS publiés par les opérateurs contiennent parfois des erreurs. Par exemple, le
+tracé principal de la ligne 6 repartait d'Étoile vers Nation puis remontait par le nord.
+`npm run build:data` contrôle donc **chaque tronçon entre deux gares** par rapport au
+**référentiel officiel des tracés ferrés d'IDFM** (jeu de données *traces-du-reseau-ferre-idf*) :
+
+- un tronçon qui s'écarte de plus de 35 m du tracé officiel de sa ligne est remplacé par
+  un itinéraire calculé sur ce référentiel (≈ 10 % des tronçons) ;
+- les lignes sont dessinées directement avec le tracé officiel, boucles de retournement
+  comprises ;
+- chaque gare est contrôlée : toutes sont à moins de 150 m du tracé officiel de leurs lignes.
+
+Contrôles effectués (décembre 2026) :
+- **Positions des trains** comparées au tracé officiel sur 5 minutes de circulation réelle :
+  écart médian 2 m, 99 % à moins de 36 m. Les cas restants sont dans de très grandes gares
+  à nombreuses voies.
+- **Recoupement indépendant avec OpenStreetMap**, sur 23 866 points répartis dans Paris et
+  la proche banlieue : écart médian 1 m, 90 % à moins de 5 m.
+- **Index du plan officiel IDFM « Secteur Paris » (janvier 2026)** : toutes les stations de
+  métro, RER et train de l'index sont présentes. Les seules absentes sont des arrêts de
+  tramway, d'Orlyval et du funiculaire.
 
 ## Données du réseau
 

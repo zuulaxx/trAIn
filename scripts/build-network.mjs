@@ -133,6 +133,134 @@ function encodePolyline(pts) {
 }
 const median = (a) => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
 
+
+// ------------------------------------------------- référentiel officiel des tracés IDFM
+const REF_URL = 'https://data.iledefrance-mobilites.fr/api/explore/v2.1/catalog/datasets/traces-du-reseau-ferre-idf/exports/geojson';
+const RAIL_MODES = new Set(['RER', 'TRAIN', 'TER']);
+const CELL = 0.004; // ~300 m
+
+function loadReference(file) {
+  if (!fs.existsSync(file)) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    console.log('Téléchargement du référentiel des tracés IDFM…');
+    execFileSync('curl', ['-sSfL', '--compressed', '--retry', '3', '-o', file, REF_URL], { stdio: 'inherit' });
+  }
+  const gj = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const segs = [];
+  const grid = new Map();
+  const feats = [];
+  for (const f of gj.features) {
+    const pr = f.properties;
+    const coords = f.geometry?.type === 'LineString' ? [f.geometry.coordinates] : f.geometry?.type === 'MultiLineString' ? f.geometry.coordinates : [];
+    const rail = RAIL_MODES.has(pr.mode);
+    for (const cs of coords) {
+      feats.push({ line: pr.idrefligc, rail, coords: cs });
+      for (let i = 0; i < cs.length - 1; i++) {
+        const sg = { a: cs[i], b: cs[i + 1], line: pr.idrefligc, rail };
+        const id = segs.push(sg) - 1;
+        const x0 = Math.floor(Math.min(sg.a[0], sg.b[0]) / CELL), x1 = Math.floor(Math.max(sg.a[0], sg.b[0]) / CELL);
+        const y0 = Math.floor(Math.min(sg.a[1], sg.b[1]) / CELL), y1 = Math.floor(Math.max(sg.a[1], sg.b[1]) / CELL);
+        for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+          const k = x + ':' + y;
+          if (!grid.has(k)) grid.set(k, []);
+          grid.get(k).push(id);
+        }
+      }
+    }
+  }
+  /** Distance (m) d'un point au tracé officiel de la ligne (ou voies ferrées partagées). */
+  const distTo = (pt, line, allowRail) => {
+    const cx = Math.floor(pt[0] / CELL), cy = Math.floor(pt[1] / CELL);
+    let best = Infinity;
+    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) {
+      for (const id of grid.get(x + ':' + y) || []) {
+        const sg = segs[id];
+        if (sg.line !== line && !(allowRail && sg.rail)) continue;
+        const d = projectOnSegment(pt, sg.a, sg.b).d;
+        if (d < best) best = d;
+      }
+    }
+    return best;
+  };
+  return { segs, grid, feats, distTo };
+}
+
+/** Graphe de routage sur le référentiel, pour une ligne (avec voies partagées pour RER/Train). */
+function buildGraph(ref, line, allowRail) {
+  const key = (p) => Math.round(p[0] * 1e5) + ',' + Math.round(p[1] * 1e5);
+  const nodes = new Map(); // key -> {p, adj: [[key, cost]]}
+  const node = (p) => { const k = key(p); if (!nodes.has(k)) nodes.set(k, { p, adj: [] }); return k; };
+  const ends = [];
+  for (const f of ref.feats) {
+    const own = f.line === line;
+    if (!own && !(allowRail && f.rail)) continue;
+    const w = own ? 1 : 1.6; // on préfère les voies de la ligne elle-même
+    let prev = null;
+    for (const c of f.coords) {
+      const k = node(c);
+      if (prev && prev !== k) {
+        const d = dist(nodes.get(prev).p, c) * w;
+        nodes.get(prev).adj.push([k, d]); nodes.get(k).adj.push([prev, d]);
+      }
+      prev = k;
+    }
+    ends.push(key(f.coords[0]), key(f.coords[f.coords.length - 1]));
+  }
+  // raccords : extrémités proches d'un autre sommet (≤ 30 m)
+  const cellOf = (p) => Math.floor(p[0] / 0.0005) + ':' + Math.floor(p[1] / 0.0005);
+  const cells = new Map();
+  for (const [k, n] of nodes) { const c = cellOf(n.p); if (!cells.has(c)) cells.set(c, []); cells.get(c).push(k); }
+  for (const k of new Set(ends)) {
+    const n = nodes.get(k);
+    const [cx, cy] = cellOf(n.p).split(':').map(Number);
+    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) {
+      for (const k2 of cells.get(x + ':' + y) || []) {
+        if (k2 === k) continue;
+        const d = dist(n.p, nodes.get(k2).p);
+        if (d <= 30) { n.adj.push([k2, d + 5]); nodes.get(k2).adj.push([k, d + 5]); }
+      }
+    }
+  }
+  return { nodes, cells, cellOf };
+}
+
+function nearestNode(g, p, maxD = 400) {
+  let best = null;
+  const [cx, cy] = g.cellOf(p).split(':').map(Number);
+  const r = Math.ceil(maxD / 40);
+  for (let x = cx - r; x <= cx + r; x++) for (let y = cy - r; y <= cy + r; y++) {
+    for (const k of g.cells.get(x + ':' + y) || []) {
+      const d = dist(p, g.nodes.get(k).p);
+      if (d <= maxD && (!best || d < best.d)) best = { k, d };
+    }
+  }
+  return best;
+}
+
+/** Plus court chemin (Dijkstra) entre deux points sur le graphe. */
+function route(g, a, b) {
+  const s = nearestNode(g, a), t = nearestNode(g, b);
+  if (!s || !t) return null;
+  const distM = new Map([[s.k, 0]]), prev = new Map();
+  const heap = [[0, s.k]];
+  const push = (x) => { heap.push(x); let i = heap.length - 1; while (i > 0) { const pa = (i - 1) >> 1; if (heap[pa][0] <= heap[i][0]) break; [heap[pa], heap[i]] = [heap[i], heap[pa]]; i = pa; } };
+  const pop = () => { const top = heap[0]; const last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } } return top; };
+  const limit = dist(a, b) * 4 + 3000;
+  while (heap.length) {
+    const [d, k] = pop();
+    if (k === t.k) break;
+    if (d > (distM.get(k) ?? Infinity) || d > limit) continue;
+    for (const [k2, w] of g.nodes.get(k).adj) {
+      const nd = d + w;
+      if (nd < (distM.get(k2) ?? Infinity)) { distM.set(k2, nd); prev.set(k2, k); push([nd, k2]); }
+    }
+  }
+  if (!distM.has(t.k)) return null;
+  const pts = [];
+  for (let k = t.k; k; k = prev.get(k)) { pts.push(g.nodes.get(k).p); if (k === s.k) break; }
+  return pts.reverse();
+}
+
 // ---------------------------------------------------------------- main
 async function main() {
   let dir = process.argv[2];
@@ -211,10 +339,7 @@ async function main() {
       if (d > 0 && d < 3600) p.runs[i - 1].push(d);
     }
   }
-  for (const p of patterns.values()) {
-    p.shape = [...p.shapes.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
-    if (p.shape) usedShapes.add(p.shape);
-  }
+  for (const p of patterns.values()) for (const sid of p.shapes.keys()) usedShapes.add(sid);
   console.log('Missions :', patterns.size);
 
   // Formes
@@ -238,18 +363,34 @@ async function main() {
     for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + dist(pts[i - 1], pts[i]));
     const o = { idx: shapesOut.length, pts, cum };
     shapesOut.push(encodePolyline(pts));
+    shapeList[o.idx] = o;
     shapeIndex.set(sid, o);
     return o;
+  };
+
+  // Référentiel officiel des tracés (contrôle et correction des tracés GTFS)
+  const ref = loadReference(path.join(ROOT, '.cache', 'ref', 'traces.geojson'));
+  const MAX_DEV = 35; // écart maximal toléré (m) entre le tracé GTFS et le tracé officiel
+  const graphs = new Map(), routes = new Map();
+  const extra = {}, extraSeen = new Set(), fixPts = new Map();
+  const report = { legs: 0, fixed: 0, kept: 0, failed: 0, noRef: 0, byLine: {}, failures: [] };
+  const shapeList = [];
+  const pointAt = (sh, d) => {
+    let i = 1;
+    while (i < sh.cum.length - 1 && sh.cum[i] < d) i++;
+    const t = (d - sh.cum[i - 1]) / ((sh.cum[i] - sh.cum[i - 1]) || 1);
+    return [sh.pts[i - 1][0] + (sh.pts[i][0] - sh.pts[i - 1][0]) * t, sh.pts[i - 1][1] + (sh.pts[i][1] - sh.pts[i - 1][1]) * t];
   };
 
   // Distance de chaque gare le long du tracé (projection monotone)
   const patternsOut = [];
   const stationsUsed = new Map();
   for (const p of [...patterns.values()].sort((a, b) => b.count - a.count)) {
-    const sh = p.shape ? getShape(p.shape) : null;
-    let offsets = null, shapeIdx = -1;
-    if (sh) {
-      offsets = []; let seg = 0; let ok = true;
+    // Calage des gares sur le tracé : on essaie chaque tracé de la mission (du plus
+    // fréquent au moins fréquent), d'abord en avançant pas à pas, puis sans
+    // limite de recherche (cas des boucles de terminus).
+    const project = (sh, greedy) => {
+      const offsets = []; let seg = 0;
       for (const q of p.quays) {
         const s = stops.get(q);
         const pt = [s.lon, s.lat];
@@ -257,18 +398,99 @@ async function main() {
         for (let i = seg; i < sh.pts.length - 1; i++) {
           const pr = projectOnSegment(pt, sh.pts[i], sh.pts[i + 1]);
           if (pr.d < best.d) best = { d: pr.d, i, t: pr.t };
-          if (best.d < 15 && pr.d > best.d + 400) break;
+          // première bonne correspondance : on n'explore pas le reste du tracé
+          if (greedy && best.d < 80 && sh.cum[i] - sh.cum[best.i] > 1500) break;
         }
-        if (best.d > 600) { ok = false; break; }
+        if (best.d > 600) return null;
         seg = best.i;
         const along = sh.cum[best.i] + (sh.cum[best.i + 1] - sh.cum[best.i]) * best.t;
         offsets.push(Math.round(Math.max(along, offsets[offsets.length - 1] ?? 0)));
       }
-      if (ok) shapeIdx = sh.idx; else offsets = null;
+      return offsets;
+    };
+    let offsets = null, shapeIdx = -1;
+    const candidates = [...p.shapes.entries()].sort((a, b) => b[1] - a[1]).map((x) => x[0]);
+    outer: for (const greedy of [true, false]) {
+      for (const sid of candidates) {
+        const sh = getShape(sid);
+        if (!sh) continue;
+        const o = project(sh, greedy);
+        if (o) { offsets = o; shapeIdx = sh.idx; break outer; }
+      }
     }
-    if (!offsets) {
-      // Pas de tracé exploitable : lignes droites entre gares
-      offsets = null;
+    // Contrôle de chaque tronçon par rapport au référentiel officiel IDFM ;
+    // un tronçon qui s'en écarte est remplacé par un itinéraire sur ce référentiel.
+    const mode = lines[p.line].mode;
+    const allowRail = mode !== 'metro';
+    const fix = {};
+    const legs = p.stations.length - 1;
+    for (let k = 0; k < legs; k++) {
+      report.legs++;
+      let dev = Infinity, missing = 0, samples = 0, legLen = 0;
+      if (offsets) {
+        const sh = shapeList[shapeIdx];
+        const d0 = offsets[k], d1 = offsets[k + 1];
+        legLen = d1 - d0;
+        dev = 0;
+        for (let d = d0 + 30; d < d1 - 30; d += 25) {
+          const x = ref.distTo(pointAt(sh, d), p.line, allowRail);
+          samples++;
+          if (x === Infinity) missing++; else dev = Math.max(dev, x);
+        }
+        // Référentiel absent autour des gares elles-mêmes (ligne récente, hors
+        // Île-de-France…) : on ne peut pas contrôler, on garde le GTFS. Sinon, un
+        // tracé GTFS loin du référentiel est une erreur.
+        const qa0 = stops.get(p.quays[k]), qb0 = stops.get(p.quays[k + 1]);
+        const covered = ref.distTo([qa0.lon, qa0.lat], p.line, allowRail) < 300 && ref.distTo([qb0.lon, qb0.lat], p.line, allowRail) < 300;
+        if (!covered) { report.noRef++; continue; }
+        if (missing) dev = Infinity;
+      }
+      if (dev <= MAX_DEV) continue;
+      const qa = stops.get(p.quays[k]), qb = stops.get(p.quays[k + 1]);
+      const gkey = p.line + allowRail;
+      if (!graphs.has(gkey)) graphs.set(gkey, buildGraph(ref, p.line, allowRail));
+      const rkey = p.quays[k] + '>' + p.quays[k + 1] + gkey;
+      if (!routes.has(rkey)) {
+        const r = route(graphs.get(gkey), [qa.lon, qa.lat], [qb.lon, qb.lat]);
+        let idx = null;
+        let rLen = 0;
+        if (r) for (let i = 1; i < r.length; i++) rLen += dist(r[i - 1], r[i]);
+        // itinéraire incohérent (détour) : on ne remplace pas le tracé GTFS
+        const straight = dist([qa.lon, qa.lat], [qb.lon, qb.lat]);
+        const ok = r && r.length >= 2 && rLen <= Math.max(straight * 1.6 + 300, legLen ? legLen * 1.3 : 0);
+        if (ok) {
+          const pts = simplify([[qa.lon, qa.lat], ...r, [qb.lon, qb.lat]], 3);
+          idx = shapesOut.length;
+          shapesOut.push(encodePolyline(pts));
+          shapeList[idx] = null;
+          fixPts.set(idx, pts);
+        }
+        routes.set(rkey, idx);
+      }
+      const idx = routes.get(rkey);
+      if (idx != null) { fix[k] = idx; report.fixed++; (report.byLine[lines[p.line].name] ||= { fixed: 0, failed: 0 }).fixed++; }
+      else if (offsets) { report.kept++; }
+      else { report.failed++; (report.byLine[lines[p.line].name] ||= { fixed: 0, failed: 0 }).failed++; report.failures.push(`${lines[p.line].name} : ${qa.name} → ${qb.name}`); }
+    }
+    // Tronçons à dessiner en plus du référentiel : ceux qui ne suivent pas le tracé
+    // officiel de LA ligne (voies partagées avec une autre ligne, ex. RER B/D).
+    for (let k = 0; k < legs; k++) {
+      let key, pts;
+      if (fix[k] != null) { key = 'f' + fix[k]; }
+      else if (offsets) { key = shapeIdx + ':' + offsets[k] + '-' + offsets[k + 1]; }
+      else continue;
+      if (extraSeen.has(key)) continue;
+      extraSeen.add(key);
+      if (fix[k] != null) pts = fixPts.get(fix[k]);
+      else {
+        const sh = shapeList[shapeIdx]; pts = [];
+        for (let d = offsets[k]; d <= offsets[k + 1]; d += 20) pts.push(pointAt(sh, d));
+        pts.push(pointAt(sh, offsets[k + 1]));
+      }
+      if (!pts || pts.length < 2) continue;
+      let off = 0, n = 0;
+      for (let i = 0; i < pts.length; i += Math.max(1, Math.floor(pts.length / 40))) { n++; if (ref.distTo(pts[i], p.line, false) > 20) off++; }
+      if (off / n > 0.3) (extra[p.line] ||= []).push(encodePolyline(simplify(pts, 3)));
     }
     const runs = p.runs.map((r, i) => {
       if (r.length) return median(r);
@@ -276,7 +498,9 @@ async function main() {
       return Math.round(dist([a.lon, a.lat], [b.lon, b.lat]) / (lines[p.line].mode === 'metro' ? 9 : 16)) + 20;
     });
     const head = [...p.heads.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
-    patternsOut.push({ line: p.line, dir: p.dir, st: p.stations, sh: shapeIdx, off: offsets, run: runs, n: p.count, head });
+    const po = { line: p.line, dir: p.dir, st: p.stations, sh: shapeIdx, off: offsets, run: runs, n: p.count, head };
+    if (Object.keys(fix).length) po.fix = fix;
+    patternsOut.push(po);
     for (const s of p.stations) {
       if (!stationsUsed.has(s)) stationsUsed.set(s, new Set());
       stationsUsed.get(s).add(p.line);
@@ -302,10 +526,37 @@ async function main() {
   // Les zones d'arrêt elles-mêmes (SP:<id>) quand utilisées directement
   for (const st of Object.keys(stations)) siri['SP:' + st] ??= st;
 
+  // Rapport de contrôle
+  const stationIssues = [];
+  for (const [sid, st] of Object.entries(stations)) {
+    for (const l of st.lines) {
+      // distance de la gare (quai le plus proche) au tracé officiel de la ligne
+      let best = Infinity;
+      for (const s2 of stops.values()) {
+        if (s2.parent !== 'IDFM:' + sid || s2.type === '1') continue;
+        best = Math.min(best, ref.distTo([s2.lon, s2.lat], l, lines[l].mode !== 'metro'));
+      }
+      if (best > 150) stationIssues.push(`${lines[l].name} — ${st.name} : ${best === Infinity ? '> 300' : Math.round(best)} m`);
+    }
+  }
+  console.log(`\nContrôle des tracés (référentiel IDFM, tolérance ${MAX_DEV} m) :`);
+  console.log(`  ${report.legs} tronçons vérifiés, ${report.fixed} corrigés, ${report.kept} conservés faute de mieux, ${report.failed} sans tracé, ${report.noRef} hors référentiel (GTFS conservé)`);
+  for (const [l, r] of Object.entries(report.byLine)) console.log(`  ligne ${l} : ${r.fixed} corrigés${r.failed ? `, ${r.failed} sans tracé` : ''}`);
+  for (const f of report.failures.slice(0, 20)) console.log('  ⚠ sans tracé :', f);
+  console.log(`  Gares à plus de 150 m du tracé officiel de leur ligne : ${stationIssues.length}`);
+  for (const x of stationIssues.slice(0, 30)) console.log('   -', x);
+
+  // Tracés officiels des lignes (pour le dessin)
+  const refOut = {};
+  for (const f of ref.feats) {
+    if (!lines[f.line]) continue;
+    (refOut[f.line] ||= []).push(encodePolyline(simplify(f.coords, 2)));
+  }
+
   const out = {
     generated: new Date().toISOString(),
-    source: 'Île-de-France Mobilités — GTFS (Licence Mobilités)',
-    lines, stations, siri, shapes: shapesOut, patterns: patternsOut,
+    source: 'Île-de-France Mobilités — GTFS et référentiel des tracés (Licence Mobilités / ODbL)',
+    lines, stations, siri, shapes: shapesOut, patterns: patternsOut, ref: refOut, extra,
   };
   fs.mkdirSync(path.dirname(OUT), { recursive: true });
   fs.writeFileSync(OUT, JSON.stringify(out));

@@ -1,7 +1,7 @@
 import { Network, distance } from './network.js';
 import { LiveState, STATUS } from './live.js';
-import { vehicleIcon, arrowIcon, badgeHTML } from './icons.js';
-import { trainFeatures } from './models.js';
+import { vehicleIcon, arrowIcon, badgeHTML, tagIcon } from './icons.js';
+import { TrainLayer, footprint } from './models.js';
 
 /* global maplibregl */
 
@@ -9,7 +9,8 @@ const TZ = 'Europe/Paris';
 const POLL_MS = 20_000;
 const MODE_RANK = { train: 0, rer: 1, metro: 2 };
 const STYLE = 'https://tiles.openfreemap.org/styles/positron';
-const MODEL_Z = 12.5; // à partir de ce zoom, les trains sont des maquettes 3D
+const MODEL_Z = 14.5; // à partir de ce zoom, les trains sont des rames 3D
+const trainLayer = new TrainLayer();
 
 // ------------------------------------------------------------------ état
 let net, live;
@@ -43,8 +44,8 @@ function toast(msg, error = false, ms = 5000) {
 const map = new maplibregl.Map({
   container: 'map',
   style: STYLE,
-  center: [2.3488, 48.8566],
-  zoom: 13.4,
+  center: [2.3470, 48.8590],
+  zoom: 15.2,
   pitch: 50,
   bearing: -12,
   maxPitch: 70,
@@ -56,8 +57,9 @@ map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAc
 map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
 
 // Pastilles : grandes en vue éloignée, puis petite étiquette au-dessus de la maquette 3D
-const zoomSize = (k) => ['interpolate', ['linear'], ['zoom'], 8, 0.26 * k, 10, 0.36 * k, 12, 0.5 * k, MODEL_Z - 0.01, 0.52 * k, MODEL_Z, 0.36 * k, 15, 0.42 * k, 17, 0.5 * k];
-const badgeOffset = ['step', ['zoom'], ['literal', [0, 0]], MODEL_Z, ['literal', [0, -105]]];
+// Pastilles en vue éloignée ; au-delà de MODEL_Z, étiquette au-dessus de la rame 3D
+const zoomSize = (k) => ['interpolate', ['linear'], ['zoom'], 8, 0.26 * k, 10, 0.36 * k, 12, 0.5 * k, 13.5, 0.62 * k];
+const tagSize = (k) => ['interpolate', ['linear'], ['zoom'], MODEL_Z, 0.5 * k, 17, 0.62 * k];
 
 function addBuildings() {
   const layers = map.getStyle().layers;
@@ -78,16 +80,7 @@ function addNetworkLayers() {
   // Tracés
   const features = [];
   for (const line of net.lineList) {
-    const done = new Set();
-    for (const p of net.byLine[line.id] || []) {
-      let coords;
-      if (p.sh >= 0 && p.off) {
-        if (done.has(p.sh)) continue;
-        done.add(p.sh);
-        coords = net.shape(p.sh).pts;
-      } else {
-        coords = p.st.map((s) => net.stationPt(s));
-      }
+    for (const coords of net.lineGeometries(line.id)) {
       features.push({ type: 'Feature', properties: { line: line.id, color: line.color, mode: line.mode, sort: 100 - line.order }, geometry: { type: 'LineString', coordinates: coords } });
     }
   }
@@ -144,18 +137,14 @@ function addNetworkLayers() {
       'circle-pitch-alignment': 'viewport',
     },
   });
-  // Maquettes 3D (voitures extrudées)
-  map.addSource('vehicles-3d', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-  map.addLayer({
-    id: 'veh-3d', type: 'fill-extrusion', source: 'vehicles-3d', minzoom: MODEL_Z,
-    paint: {
-      'fill-extrusion-color': ['get', 'c'],
-      'fill-extrusion-height': ['get', 't'],
-      'fill-extrusion-base': ['get', 'b'],
-      'fill-extrusion-opacity': 1,
-      'fill-extrusion-vertical-gradient': true,
-    },
-  });
+  // Rames 3D (three.js) + emprises invisibles pour le clic
+  for (const line of net.lineList) {
+    map.addImage('tag-' + line.id, tagIcon(line), { pixelRatio: 2 });
+    map.addImage('tagsel-' + line.id, tagIcon(line, { selected: true }), { pixelRatio: 2 });
+  }
+  map.addSource('veh-hit', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  map.addLayer({ id: 'veh-hit', type: 'fill', source: 'veh-hit', minzoom: MODEL_Z, paint: { 'fill-color': '#000', 'fill-opacity': 0 } });
+  map.addLayer(trainLayer);
   map.addLayer({
     id: 'veh-arrow', type: 'symbol', source: 'vehicles', filter: ['==', ['get', 'moving'], true], maxzoom: MODEL_Z,
     layout: {
@@ -164,10 +153,18 @@ function addNetworkLayers() {
     },
   });
   map.addLayer({
-    id: 'vehicles', type: 'symbol', source: 'vehicles',
+    id: 'vehicles', type: 'symbol', source: 'vehicles', maxzoom: MODEL_Z,
     layout: {
       'icon-image': ['get', 'icon'], 'icon-size': zoomSize(iconScale), 'icon-allow-overlap': true, 'icon-ignore-placement': true,
-      'symbol-sort-key': ['get', 'rank'], 'icon-pitch-alignment': 'viewport', 'icon-offset': badgeOffset,
+      'symbol-sort-key': ['get', 'rank'], 'icon-pitch-alignment': 'viewport',
+    },
+  });
+  map.addLayer({
+    id: 'veh-tag', type: 'symbol', source: 'vehicles', minzoom: MODEL_Z,
+    layout: {
+      'icon-image': ['get', 'tag'], 'icon-size': tagSize(iconScale), 'icon-anchor': 'bottom', 'icon-offset': [0, -10],
+      'icon-allow-overlap': true, 'icon-ignore-placement': true, 'symbol-sort-key': ['get', 'rank'],
+      'icon-pitch-alignment': 'viewport',
     },
   });
   map.addLayer({
@@ -194,18 +191,19 @@ function applyFilters() {
   const hlSt = highlight ? ['in', ['get', 'id'], ['literal', Object.values(net.stations).filter((s) => s.lines.includes(highlight)).map((s) => s.id)]] : true;
   map.setFilter('stations', ['all', modes.size ? stF : false, hlSt]);
   map.setFilter('station-labels', ['all', modes.size ? stF : false, hlSt]);
-  for (const id of ['vehicles', 'veh-arrow', 'veh-label']) {
+  for (const id of ['vehicles', 'veh-arrow', 'veh-label', 'veh-tag']) {
     const base = id === 'veh-arrow' ? [['==', ['get', 'moving'], true]] : [];
     map.setFilter(id, ['all', ...base, lineF]);
   }
   map.setFilter('veh-halo', ['all', ['!=', ['get', 'halo'], ''], lineF]);
-  map.setFilter('veh-3d', lineF);
+  map.setFilter('veh-hit', lineF);
   updateVehicles(true);
 }
 
 function setIconScale(k) {
   iconScale = k;
   for (const id of ['vehicles', 'veh-arrow']) map.setLayoutProperty(id, 'icon-size', zoomSize(k));
+  map.setLayoutProperty('veh-tag', 'icon-size', tagSize(k));
   map.setLayoutProperty('veh-label', 'text-size', 14 * k);
   map.setLayoutProperty('veh-label', 'text-offset', [0, 2.6 * k]);
   map.setPaintProperty('veh-halo', 'circle-radius', ['interpolate', ['linear'], ['zoom'], 8, 12 * k, 12, 30 * k, 14, 40 * k, 17, 52 * k]);
@@ -223,7 +221,8 @@ function updateVehicles(force = false) {
   lastUpdate = t;
   const now = nowSec();
   const features = [];
-  const solids = [];
+  const hits = [];
+  const trains3d = [];
   let selPos = null;
   // zone visible (élargie) : on ne construit les maquettes que là où on regarde
   let bounds = null;
@@ -242,18 +241,21 @@ function updateVehicles(force = false) {
     features.push({
       type: 'Feature',
       properties: {
-        ...props, icon: (isSel ? 'vehsel-' : 'veh-') + j.line,
+        ...props, icon: (isSel ? 'vehsel-' : 'veh-') + j.line, tag: (isSel ? 'tagsel-' : 'tag-') + j.line,
         bearing: s.bearing, moving: s.kind === 'moving' && !s.stopped, halo,
         rank: isSel ? 100 : MODE_RANK[line.mode], label: '→ ' + j.dest,
       },
       geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
     });
-    if (models && s.lon > bounds[0] && s.lon < bounds[2] && s.lat > bounds[1] && s.lat < bounds[3]) {
-      for (const f of trainFeatures(s, line, zoom, props, isSel)) solids.push(f);
+    if (models && s.lon > bounds[0] && s.lon < bounds[2] && s.lat > bounds[1] && s.lat < bounds[3] && (!highlight || j.line === highlight)) {
+      trains3d.push({ s, line, selected: isSel });
+      hits.push({ type: 'Feature', properties: props, geometry: { type: 'Polygon', coordinates: [footprint(s, line, zoom)] } });
     }
   }
   map.getSource('vehicles').setData({ type: 'FeatureCollection', features });
-  map.getSource('vehicles-3d').setData({ type: 'FeatureCollection', features: solids });
+  map.getSource('veh-hit').setData({ type: 'FeatureCollection', features: hits });
+  trainLayer.visible = models;
+  trainLayer.update(trains3d, zoom);
   if (selected?.type === 'vehicle') {
     if (selPos) {
       lastVehiclePos = { lon: selPos.lon, lat: selPos.lat, line: live.journeys.get(selected.id)?.line };
@@ -523,14 +525,14 @@ document.addEventListener('keydown', (e) => {
 function bindMapEvents() {
   const pop = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 28 });
   map.on('click', 'vehicles', (e) => { e.preventDefault(); showVehicle(e.features[0].properties.id); });
-  map.on('click', 'veh-3d', (e) => { if (e.defaultPrevented) return; e.preventDefault(); showVehicle(e.features[0].properties.id); });
+  for (const id of ['veh-tag', 'veh-hit']) map.on('click', id, (e) => { if (e.defaultPrevented) return; e.preventDefault(); showVehicle(e.features[0].properties.id); });
   map.on('click', 'stations', (e) => {
     if (e.defaultPrevented) return;
-    const vs = map.queryRenderedFeatures(e.point, { layers: ['vehicles', 'veh-3d'] });
+    const vs = map.queryRenderedFeatures(e.point, { layers: ['vehicles', 'veh-tag', 'veh-hit'] });
     if (vs.length) return;
     showStation(e.features[0].properties.id, false);
   });
-  for (const id of ['vehicles', 'veh-3d', 'stations']) {
+  for (const id of ['vehicles', 'veh-tag', 'veh-hit', 'stations']) {
     map.on('mouseenter', id, () => (map.getCanvas().style.cursor = 'pointer'));
     map.on('mouseleave', id, () => { map.getCanvas().style.cursor = ''; pop.remove(); });
   }
@@ -541,9 +543,10 @@ function bindMapEvents() {
     pop.setLngLat(e.lngLat).setHTML(`<div class="hover-pop">${badgeHTML(net.lines[p.line], 'sm')} → ${esc(j.dest)}</div>`).addTo(map);
   };
   map.on('mousemove', 'vehicles', vehPop);
-  map.on('mousemove', 'veh-3d', vehPop);
+  map.on('mousemove', 'veh-tag', vehPop);
+  map.on('mousemove', 'veh-hit', vehPop);
   map.on('mousemove', 'stations', (e) => {
-    if (map.queryRenderedFeatures(e.point, { layers: ['vehicles', 'veh-3d'] }).length) return;
+    if (map.queryRenderedFeatures(e.point, { layers: ['vehicles', 'veh-tag', 'veh-hit'] }).length) return;
     const p = e.features[0].properties;
     pop.setLngLat(e.lngLat).setHTML(`<div class="hover-pop">${net.stations[p.id].lines.map((l) => badgeHTML(net.lines[l], 'sm')).join('')} ${esc(p.name)}</div>`).addTo(map);
   });
@@ -659,4 +662,5 @@ async function start() {
   if (map.isStyleLoaded()) ready(); else map.once('load', ready);
 }
 
+window.trAIn = { map }; // aide au débogage depuis la console
 start().catch((e) => { console.error(e); toast('Impossible de charger le réseau : ' + e.message, true, 0); });
