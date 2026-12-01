@@ -31,6 +31,9 @@ changent pas.
 - **Verre translucide et flouté** : barres et panneaux flottent au-dessus de la carte,
   avec des formes en capsule et des reflets sur les bords.
 - **Thème clair ou sombre** selon le réglage de l'appareil.
+- **Lisibilité** : les fiches, la recherche et la liste des lignes sont presque opaques,
+  pour que la carte ne transparaisse pas sous le texte. Sur la carte, les pastilles des
+  trains restent petites en vue d'ensemble et les noms des gares passent au-dessus.
 - **En haut** : la recherche, l'heure et l'âge des données (pastille verte si elles sont
   fraîches, orange si elles sont anciennes).
 - **En bas** : les filtres Métro / RER / Train / Grandes lignes, dans une barre flottante.
@@ -142,7 +145,7 @@ freinage.
 - **Précision affichée** : la fiche d'un train indique la précision estimée de sa position
   (« ± 80 m »), l'âge de l'information et si un signal réel a été reçu. Quand la position
   devient incertaine (données anciennes, arrêt imprévu), une zone de présence probable,
-  à l'échelle réelle, est dessinée autour du train.
+  à l'échelle réelle, est dessinée autour du train sélectionné.
 - **Limite** : il n'existe pas de position GPS publique des métros et RER. IDFM publie une
   nouvelle version de ses données toutes les 2 minutes : le site la reçoit environ 30 s
   après sa publication. Un arrêt imprévu n'est donc visible qu'à la version suivante

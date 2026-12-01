@@ -63,8 +63,9 @@ map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
 
 // Pastilles : grandes en vue éloignée, puis petite étiquette au-dessus de la maquette 3D
 // Pastilles en vue éloignée ; au-delà de MODEL_Z, étiquette au-dessus de la rame 3D
-const zoomSize = ['interpolate', ['linear'], ['zoom'], 5, 0.2, 8, 0.26, 10, 0.36, 12, 0.5, 13.5, 0.62];
-const tagSize = ['interpolate', ['linear'], ['zoom'], MODEL_Z, 0.5, 17, 0.62];
+// (plus petites en vue d'ensemble : des centaines de trains, qui masquaient les gares)
+const zoomSize = ['interpolate', ['linear'], ['zoom'], 5, 0.16, 8, 0.2, 10, 0.25, 12, 0.34, 13.5, 0.5, 14.5, 0.56];
+const tagSize = ['interpolate', ['linear'], ['zoom'], MODEL_Z, 0.44, 17, 0.58];
 
 function addBuildings() {
   const layers = map.getStyle().layers;
@@ -194,7 +195,7 @@ function addNetworkLayers() {
       'symbol-sort-key': ['-', 0, ['get', 'n']],
       'text-optional': true,
     },
-    paint: { 'text-color': '#0b1f3a', 'text-halo-color': '#ffffff', 'text-halo-width': 2.2 },
+    paint: { 'text-color': '#0b1f3a', 'text-halo-color': '#ffffff', 'text-halo-width': 2.6, 'text-halo-blur': 0.4 },
   });
 
   // Trains
@@ -206,10 +207,11 @@ function addNetworkLayers() {
   if (gl) addMainlineIcons();
   if (gl) addGlRouteLayers();
   map.addSource('vehicles', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-  // Zone de présence probable (au sol, en mètres réels) quand la position est incertaine
+  // Zone de présence probable (au sol, en mètres réels) quand la position est incertaine,
+  // pour le train sélectionné seulement (sinon ces zones recouvrent toute la carte)
   const mpp = (z) => (40075016.686 * Math.cos((48.86 * Math.PI) / 180)) / (512 * Math.pow(2, z));
   map.addLayer({
-    id: 'veh-unc', type: 'circle', source: 'vehicles', filter: ['>', ['get', 'um'], 0],
+    id: 'veh-unc', type: 'circle', source: 'vehicles', filter: ['all', ['>', ['get', 'um'], 0], ['==', ['get', 'halo'], 'sel']],
     paint: {
       'circle-radius': ['interpolate', ['exponential', 2], ['zoom'], 8, ['/', ['get', 'um'], mpp(8)], 22, ['/', ['get', 'um'], mpp(22)]],
       'circle-color': ['get', 'color'], 'circle-opacity': 0.16, 'circle-blur': 0.35,
@@ -220,9 +222,9 @@ function addNetworkLayers() {
   map.addLayer({
     id: 'veh-halo', type: 'circle', source: 'vehicles', filter: ['!=', ['get', 'halo'], ''],
     paint: {
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 12, 12, 30, 14, 40, 17, 52],
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 11, 10, 15, 12, 21, 13.5, 29, 14.5, 36, 17, 52],
       'circle-color': ['match', ['get', 'halo'], 'stop', '#dc2626', 'delay', '#f59e0b', 'sel', '#0b1f3a', '#999'],
-      'circle-opacity': ['match', ['get', 'halo'], 'sel', 0.25, 0.45],
+      'circle-opacity': ['match', ['get', 'halo'], 'sel', 0.25, 0.4],
       'circle-blur': 0.15,
       'circle-pitch-alignment': 'viewport',
     },
@@ -267,6 +269,9 @@ function addNetworkLayers() {
     paint: { 'text-color': '#0b1f3a', 'text-halo-color': '#fff', 'text-halo-width': 2.5 },
   });
 
+  // Noms des gares au-dessus des pastilles et des rames (mais sous les étiquettes des rames)
+  map.moveLayer('station-labels', 'veh-tag');
+
   applyFilters();
   bindMapEvents();
 }
@@ -293,7 +298,7 @@ function applyFilters() {
   }
   map.setFilter('veh-halo', ['all', ['!=', ['get', 'halo'], ''], lineF]);
   map.setFilter('veh-hit', lineF);
-  map.setFilter('veh-unc', ['all', ['>', ['get', 'um'], 0], lineF]);
+  map.setFilter('veh-unc', ['all', ['>', ['get', 'um'], 0], ['==', ['get', 'halo'], 'sel'], lineF]);
   updateVehicles(true);
 }
 
@@ -1109,6 +1114,7 @@ document.addEventListener('click', (e) => {
 });
 $('#panel-close').addEventListener('click', closePanel);
 initSheet($('#panel'), $('#panel-grab'), { onClose: closePanel });
+$('#panel-body').addEventListener('scroll', (e) => e.currentTarget.classList.toggle('scrolled', e.currentTarget.scrollTop > 4), { passive: true });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { if (!$('#search-results').hidden) hideResults(); else if (!$('#panel').hidden) closePanel(); }
 });
@@ -1299,6 +1305,14 @@ window.trAIn = {
     const x = gl?.positions(nowSec()).find((y) => y.tr.cat === cat && y.s.kind === 'moving' && y.units > 1) || gl?.positions(nowSec()).find((y) => y.tr.cat === cat && y.s.kind === 'moving');
     if (x) showGlTrain(x.tr.id);
     return x?.tr.id;
+  },
+  pickVehicle: (line = 'A') => {
+    const t = nowSec();
+    for (const [id, j] of live.journeys) {
+      const l = net.lines[j.line];
+      if (l && (l.name === line || l.id === line) && live.display(j, t)) { showVehicle(id); return id; }
+    }
+    return null;
   },
 };
 start().catch((e) => { console.error(e); toast('Impossible de charger le réseau : ' + e.message, true, 0); });
