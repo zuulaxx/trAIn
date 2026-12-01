@@ -70,7 +70,6 @@
   --ease: cubic-bezier(.32, .72, 0, 1);          /* feuilles iOS */
   --spring: cubic-bezier(.34, 1.36, .64, 1);     /* petit rebond */
 }
-:root.big { --fs: 20px; --bar: 58px; }
 
 @media (prefers-color-scheme: dark) {
   :root {
@@ -541,7 +540,6 @@ button { font: inherit; color: inherit; cursor: pointer; -webkit-user-select: no
 @media (max-width: 760px) {
   :root { --fs: 16px; --gap: 10px; --bar: 48px; --blur: blur(20px) saturate(180%); }
   @media (prefers-color-scheme: light) { :root { --glass: rgba(250, 251, 253, .7); --glass-strong: rgba(250, 251, 253, .82); } }
-  :root.big { --fs: 18.5px; --bar: 54px; }
 
   .topbar { gap: 8px; }
   .brand { padding: 0 6px; }

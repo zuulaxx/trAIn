@@ -27,7 +27,6 @@ let highlight = null; // ligne mise en avant
 let selected = null; // { type: 'vehicle'|'station'|'line', id }
 let follow = false;
 let lastVehiclePos = null;
-let iconScale = 1;
 let lastData = 0;
 let lastError = null;
 
@@ -64,8 +63,8 @@ map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
 
 // Pastilles : grandes en vue éloignée, puis petite étiquette au-dessus de la maquette 3D
 // Pastilles en vue éloignée ; au-delà de MODEL_Z, étiquette au-dessus de la rame 3D
-const zoomSize = (k) => ['interpolate', ['linear'], ['zoom'], 5, 0.2 * k, 8, 0.26 * k, 10, 0.36 * k, 12, 0.5 * k, 13.5, 0.62 * k];
-const tagSize = (k) => ['interpolate', ['linear'], ['zoom'], MODEL_Z, 0.5 * k, 17, 0.62 * k];
+const zoomSize = ['interpolate', ['linear'], ['zoom'], 5, 0.2, 8, 0.26, 10, 0.36, 12, 0.5, 13.5, 0.62];
+const tagSize = ['interpolate', ['linear'], ['zoom'], MODEL_Z, 0.5, 17, 0.62];
 
 function addBuildings() {
   const layers = map.getStyle().layers;
@@ -221,7 +220,7 @@ function addNetworkLayers() {
   map.addLayer({
     id: 'veh-halo', type: 'circle', source: 'vehicles', filter: ['!=', ['get', 'halo'], ''],
     paint: {
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 12 * iconScale, 12, 30 * iconScale, 14, 40 * iconScale, 17, 52 * iconScale],
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 12, 12, 30, 14, 40, 17, 52],
       'circle-color': ['match', ['get', 'halo'], 'stop', '#dc2626', 'delay', '#f59e0b', 'sel', '#0b1f3a', '#999'],
       'circle-opacity': ['match', ['get', 'halo'], 'sel', 0.25, 0.45],
       'circle-blur': 0.15,
@@ -240,21 +239,21 @@ function addNetworkLayers() {
   map.addLayer({
     id: 'veh-arrow', type: 'symbol', source: 'vehicles', filter: ['==', ['get', 'moving'], true], maxzoom: MODEL_Z,
     layout: {
-      'icon-image': 'train-arrow', 'icon-size': zoomSize(iconScale), 'icon-rotate': ['get', 'bearing'], 'icon-rotation-alignment': 'map',
+      'icon-image': 'train-arrow', 'icon-size': zoomSize, 'icon-rotate': ['get', 'bearing'], 'icon-rotation-alignment': 'map',
       'icon-offset': [0, -58], 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'symbol-sort-key': ['get', 'rank'],
     },
   });
   map.addLayer({
     id: 'vehicles', type: 'symbol', source: 'vehicles', maxzoom: MODEL_Z,
     layout: {
-      'icon-image': ['get', 'icon'], 'icon-size': zoomSize(iconScale), 'icon-allow-overlap': true, 'icon-ignore-placement': true,
+      'icon-image': ['get', 'icon'], 'icon-size': zoomSize, 'icon-allow-overlap': true, 'icon-ignore-placement': true,
       'symbol-sort-key': ['get', 'rank'], 'icon-pitch-alignment': 'viewport',
     },
   });
   map.addLayer({
     id: 'veh-tag', type: 'symbol', source: 'vehicles', minzoom: MODEL_Z,
     layout: {
-      'icon-image': ['get', 'tag'], 'icon-size': tagSize(iconScale), 'icon-anchor': 'bottom', 'icon-offset': [0, -10],
+      'icon-image': ['get', 'tag'], 'icon-size': tagSize, 'icon-anchor': 'bottom', 'icon-offset': [0, -10],
       'icon-allow-overlap': true, 'icon-ignore-placement': true, 'symbol-sort-key': ['get', 'rank'],
       'icon-pitch-alignment': 'viewport',
     },
@@ -262,8 +261,8 @@ function addNetworkLayers() {
   map.addLayer({
     id: 'veh-label', type: 'symbol', source: 'vehicles', minzoom: 15.5,
     layout: {
-      'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'], 'text-size': 14 * iconScale,
-      'text-offset': [0, 2.6 * iconScale], 'text-anchor': 'top', 'text-optional': true, 'text-max-width': 12,
+      'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'], 'text-size': 14,
+      'text-offset': [0, 2.6], 'text-anchor': 'top', 'text-optional': true, 'text-max-width': 12,
     },
     paint: { 'text-color': '#0b1f3a', 'text-halo-color': '#fff', 'text-halo-width': 2.5 },
   });
@@ -296,15 +295,6 @@ function applyFilters() {
   map.setFilter('veh-hit', lineF);
   map.setFilter('veh-unc', ['all', ['>', ['get', 'um'], 0], lineF]);
   updateVehicles(true);
-}
-
-function setIconScale(k) {
-  iconScale = k;
-  for (const id of ['vehicles', 'veh-arrow']) map.setLayoutProperty(id, 'icon-size', zoomSize(k));
-  map.setLayoutProperty('veh-tag', 'icon-size', tagSize(k));
-  map.setLayoutProperty('veh-label', 'text-size', 14 * k);
-  map.setLayoutProperty('veh-label', 'text-offset', [0, 2.6 * k]);
-  map.setPaintProperty('veh-halo', 'circle-radius', ['interpolate', ['linear'], ['zoom'], 8, 12 * k, 12, 30 * k, 14, 40 * k, 17, 52 * k]);
 }
 
 // ------------------------------------------------------------------ trains
@@ -1268,13 +1258,6 @@ $('#btn-3d').addEventListener('click', (e) => {
   e.currentTarget.textContent = on ? '3D' : '2D';
   map.easeTo({ pitch: on ? 50 : 0, bearing: on ? -12 : 0, duration: 800 });
 });
-$('#btn-big').addEventListener('click', (e) => {
-  const on = e.currentTarget.getAttribute('aria-pressed') !== 'true';
-  e.currentTarget.setAttribute('aria-pressed', String(on));
-  document.documentElement.classList.toggle('big', on);
-  setIconScale(on ? 1.35 : 1);
-  try { localStorage.setItem('big', on ? '1' : ''); } catch { /* stockage indisponible */ }
-});
 $('#btn-lines').addEventListener('click', (e) => {
   const lg = $('#legend');
   lg.hidden = !lg.hidden;
@@ -1300,7 +1283,6 @@ async function start() {
   const ready = () => {
     addBuildings();
     addNetworkLayers();
-    try { if (localStorage.getItem('big')) $('#btn-big').click(); } catch { /* ignore */ }
     poll();
     if (gl) pollGl();
     setInterval(() => { updateStatus(); renderPanel(); }, 5000);

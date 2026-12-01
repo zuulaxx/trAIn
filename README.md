@@ -20,7 +20,7 @@ partout en France.
 - **Clic sur un train** : toutes les gares qu'il dessert, avec l'heure d'arrivée prévue à
   chacune. Vous pouvez aussi suivre le train sur la carte.
 - **Recherche** de gare, de station ou de ligne (« Châtelet », « RER B », « 14 »…).
-- Filtres Métro / RER / Train, vue 2D/3D, mode « A+ » (trains et textes agrandis).
+- Filtres Métro / RER / Train, vue 2D/3D.
 - Halo **orange** : retard de 2 minutes ou plus. Halo **rouge** : train à l'arrêt ou ralenti.
 
 ### Interface « Liquid Glass », sur ordinateur, tablette et mobile
@@ -34,7 +34,7 @@ changent pas.
 - **En haut** : la recherche, l'heure et l'âge des données (pastille verte si elles sont
   fraîches, orange si elles sont anciennes).
 - **En bas** : les filtres Métro / RER / Train / Grandes lignes, dans une barre flottante.
-- **À droite** : les outils 3D, A+ et Lignes, dans une capsule verticale.
+- **À droite** : les outils 3D et Lignes, dans une capsule verticale.
 - **Ordinateur et tablette** : la fiche d'une gare ou d'un train s'ouvre dans un panneau
   latéral. La caméra centre ce que vous regardez dans la partie de la carte qui reste
   visible.
