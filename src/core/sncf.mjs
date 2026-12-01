@@ -9,7 +9,7 @@ export const SIRI_URL = 'https://proxy.transport.data.gouv.fr/resource/sncf-siri
 // Messages voyageurs (motifs de retard, affluence, voitures hors quai, travaux…)
 export const SX_URL = 'https://proxy.transport.data.gouv.fr/resource/sncf-siri-lite-situation-exchange';
 export const PARIS = new Set(['87271007', '87113001', '87686006', '87686667', '87547000', '87391003', '87391102', '87384008']);
-const HIGH_SPEED = new Set(['inoui', 'ouigo']);
+const HIGH_SPEED = new Set(['inoui', 'ouigo', 'lyria', 'ice']);
 // Fenêtre de trains envoyés aux visiteurs (s autour de maintenant)
 const PAST_S = 30 * 60, AHEAD_S = 4 * 3600;
 
@@ -41,7 +41,7 @@ const addDays = (date, n) => new Date(Date.parse(date + 'T12:00:00Z') + n * 8640
 /** Prépare les horaires théoriques (data/sncf-horaires.json). */
 export function prepareTimetable(raw) {
   const start = Date.parse(raw.start + 'T12:00:00Z');
-  const trips = raw.trips.map(([num, cat, route, stops, days]) => ({ num, cat, route, stops, days: Buffer.from(days, 'base64') }));
+  const trips = raw.trips.map(([num, cat, route, stops, days, ext]) => ({ num, cat, route, stops, days: Buffer.from(days, 'base64'), ext: ext || null }));
   return {
     raw, trips, routes: raw.routes,
     runs(trip, date) {
@@ -272,7 +272,7 @@ export function buildPayload(tt, rt, nowS, sx = null, names = null) {
       if (t1 < t - PAST_S - 8 * 3600 || t0 > t + AHEAD_S) continue; // pré-filtre large (retards, trajets précédents)
       if (!tt.runs(trip, date)) continue;
       const tr = {
-        id: date + '-' + trip.num, date, num: trip.num, cat: trip.cat, route: trip.route,
+        id: date + '-' + trip.num, date, num: trip.num, cat: trip.cat, route: trip.route, ext: trip.ext,
         stops: s.map(([uic, a, d]) => ({ uic, aA: o + a, aD: o + d })),
       };
       out.push(tr);
@@ -289,7 +289,7 @@ export function buildPayload(tt, rt, nowS, sx = null, names = null) {
       if (!j.cat || j.calls.length < 2 || j.calls.some((c) => !c.uic.startsWith('87'))) continue;
       if (!j.extraJourney && j.cat !== 'inoui' && j.cat !== 'ic') continue;
       tr = {
-        id: j.date + '-' + j.num, date: j.date, num: j.num, cat: j.cat, route: -1, added: true,
+        id: j.date + '-' + j.num, date: j.date, num: j.num, cat: highSpeedName(j.cat, j.num), route: -1, added: true,
         stops: j.calls.map((c) => ({ uic: c.uic, aA: c.aA ?? c.aD, aD: c.aD ?? c.aA, name: c.name })),
       };
       out.push(tr);
@@ -383,6 +383,7 @@ export function buildPayload(tt, rt, nowS, sx = null, names = null) {
       tr.cp || [],
       (tr.msgs || []).map(msgIdx),
       tr.prev?.length ? [tr.prev, tr.prevAt] : null,
+      tr.ext || null, // [origine, destination] à l'étranger (trains internationaux)
     ];
   });
   return {
@@ -395,28 +396,41 @@ export function buildPayload(tt, rt, nowS, sx = null, names = null) {
 }
 
 /**
- * TGV en unité multiple : deux rames couplées portent chacune leur numéro et
- * partent (ou arrivent) ensemble. Repérés par une même heure à une gare parisienne
- * et une même gare suivante (ou précédente).
+ * Nom d'un train à grande vitesse absent des horaires (le flux temps réel ne dit que
+ * « grande vitesse ») : Lyria (92xx, 97xx) et ICE (95xx) d'après leur numéro.
+ */
+export function highSpeedName(cat, num) {
+  if (cat !== 'inoui') return cat;
+  if (/^9[27]\d\d$/.test(num)) return 'lyria';
+  if (/^95\d\d$/.test(num)) return 'ice';
+  return cat;
+}
+
+/**
+ * Rames couplées (unité multiple) : chaque rame porte son numéro et elles roulent
+ * ensemble sur une partie du trajet. Deux trains ne pouvant pas occuper la même voie à
+ * la même minute, deux trains (ou plus) qui quittent la même gare à la même heure pour
+ * arriver ensemble à la même gare suivante sont attelés, où que ce soit sur le trajet
+ * (départ de Paris, mais aussi jonction ou séparation en cours de route). Trois rames
+ * attelées forment un groupe de trois.
+ * Limite : deux rames attelées sous un seul numéro ne sont pas repérables (la
+ * composition n'est pas publiée en données ouvertes).
  */
 export function markCoupled(list) {
   const groups = new Map();
   for (const tr of list) {
     if (!HIGH_SPEED.has(tr.cat) || tr.stops.length < 2 || tr.cancelled) continue;
-    const s = tr.stops, n = s.length - 1;
-    if (PARIS.has(s[0].uic)) {
-      const k = 'D' + s[0].uic + '|' + s[0].aD + '|' + s[1].uic;
-      if (!groups.has(k)) groups.set(k, []);
-      groups.get(k).push(tr);
-    }
-    if (PARIS.has(s[n].uic)) {
-      const k = 'A' + s[n].uic + '|' + s[n].aA + '|' + s[n - 1].uic;
-      if (!groups.has(k)) groups.set(k, []);
-      groups.get(k).push(tr);
+    const s = tr.stops;
+    for (let i = 0; i < s.length - 1; i++) {
+      if (s[i].aD == null || s[i + 1].aA == null) continue;
+      const k = s[i].uic + '|' + s[i].aD + '|' + s[i + 1].uic + '|' + s[i + 1].aA;
+      if (!groups.has(k)) groups.set(k, new Set());
+      groups.get(k).add(tr);
     }
   }
-  for (const g of groups.values()) {
-    if (g.length < 2) continue;
+  for (const set of groups.values()) {
+    if (set.size < 2) continue;
+    const g = [...set];
     for (const tr of g) tr.cp = [...new Set([...(tr.cp || []), ...g.filter((o) => o !== tr).map((o) => o.id)])];
   }
 }

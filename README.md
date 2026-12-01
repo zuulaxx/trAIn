@@ -55,13 +55,15 @@ changent pas.
 
 ### Grandes lignes (comme dans SNCF Connect)
 
-- **Trains affichés** : TGV INOUI, OUIGO (grande vitesse et Train Classique), Intercités,
-  Intercités de nuit et TER (Mobigo, Rémi, Nomad, Fluo, TER Hauts-de-France…) qui
+- **Trains affichés** : TGV INOUI, OUIGO (grande vitesse et Train Classique), TGV Lyria,
+  ICE, Intercités, Intercités de nuit et TER (Mobigo, Rémi, Nomad, Fluo, TER Hauts-de-France…) qui
   **partent d'une gare parisienne ou y arrivent** (Nord, Est, Lyon, Bercy, Austerlitz,
   Montparnasse, Saint-Lazare). Exemple : le Mobigo Paris-Bercy → Laroche-Migennes, ou
   Paris-Bercy → Lyon Part-Dieu avec ses 17 arrêts intermédiaires.
-  Les trains qui sortent de France (vers la Suisse, l'Allemagne, l'Italie, l'Espagne, la
-  Belgique…) ne sont **pas** affichés, ni les autres trains régionaux, pour ne pas
+  Les trains qui sortent de France (Lyria vers la Suisse, ICE et TGV vers l'Allemagne,
+  TGV vers le Luxembourg, l'Italie, l'Espagne…) sont affichés sur leur parcours en
+  France, avec leur vraie destination (« → Zürich HB ») ; la fiche indique leur dernier
+  arrêt en France. Les autres trains régionaux ne sont pas affichés, pour ne pas
   surcharger la carte.
 - **Position en direct** sur le tracé réel des voies, dans toute la France (dézoomez).
 - **Clic sur un train** :
@@ -210,13 +212,15 @@ En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur rée
   Seuls les trajets qui desservent Paris peuvent être retrouvés. Le serveur garde en
   mémoire le temps réel de la journée : un train arrivé disparaît du flux SNCF, mais son
   retard reste connu.
-- **Composition** : la composition exacte du jour (nombre de rames, de voitures) n'est
-  **pas publiée en données ouvertes**. SNCF Connect l'affiche grâce à une source interne
-  de la SNCF, non accessible. Le site montre donc le **matériel habituel** de chaque ligne
-  (TGV Duplex, Regiolis, Regio 2N, Omneo, Corail…) et l'indique clairement.
-  Seule exception, les **TGV en unité multiple** : chaque rame a son propre numéro, et
-  deux rames qui partent (ou arrivent) ensemble sont repérées par leurs horaires communs.
-  Elles sont dessinées attelées (« 2 rames ») jusqu'à la gare où elles se séparent.
+- **Composition** : la composition exacte du jour (modèle, nombre de voitures et de
+  places) n'est **pas publiée en données ouvertes**. SNCF Connect l'affiche grâce à une
+  source interne de la SNCF, non accessible. Le site ne l'invente pas : il indique
+  seulement le **nombre de rames**, et le dessin du train est indicatif.
+  **Rames attelées** (unité multiple) : chaque rame a son propre numéro ; deux rames (ou
+  plus) qui quittent une gare à la même heure et arrivent ensemble à la suivante sont
+  attelées, que ce soit au départ de Paris ou en cours de route. Elles sont dessinées
+  attelées en 3D (2 rames, 3 rames…) sur la partie commune du trajet. Limite : deux rames
+  attelées sous un seul numéro ne sont pas repérables.
 
 ### Quota de l'API PRIM
 

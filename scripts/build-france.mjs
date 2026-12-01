@@ -43,8 +43,9 @@ export const PARIS = {
   87391102: 'Paris Montparnasse (Vaugirard)', 87384008: 'Paris Saint-Lazare',
 };
 // Catégories retenues (préfixe des arrêts GTFS « StopPoint:OCE<catégorie>-<UIC> »)
-const CATS = { 'TGV INOUI': 'inoui', OUIGO: 'ouigo', INTERCITES: 'ic', 'INTERCITES de nuit': 'icn', 'Train TER': 'ter' };
-const HIGH_SPEED = new Set(['inoui', 'ouigo']);
+// Lyria (Paris - Suisse) et ICE (Paris - Allemagne) : trains à grande vitesse, présents dans le GTFS SNCF
+const CATS = { 'TGV INOUI': 'inoui', OUIGO: 'ouigo', Lyria: 'lyria', ICE: 'ice', INTERCITES: 'ic', 'INTERCITES de nuit': 'icn', 'Train TER': 'ter' };
+const HIGH_SPEED = new Set(['inoui', 'ouigo', 'lyria', 'ice']);
 
 // ---------------------------------------------------------------- utilitaires
 function splitCsv(line) {
@@ -169,25 +170,41 @@ async function loadTimetable(dir) {
   for (const ds of dates.values()) for (const d of ds) nDays = Math.max(nDays, dayIdx(d) + 1);
 
   const kept = new Map(); // signature -> trip
-  let excludedIntl = 0;
-  for (const [tid, rows] of calls) {
+  let excludedIntl = 0, intl = 0;
+  for (let [tid, rows] of calls) {
     rows.sort((a, b) => a.stop_sequence - b.stop_sequence);
     const cat = CATS[rows[0].stop_id.split('-')[0].replace('StopPoint:OCE', '')];
     if (!cat) continue;
-    const uics = rows.map((r) => r.stop_id.split('-').pop());
-    if (!uics.some((u) => PARIS[u])) continue;
-    if (uics.some((u) => !u.startsWith('87'))) { excludedIntl++; continue; }
+    const all = rows.map((r) => r.stop_id.split('-').pop());
+    if (!all.some((u) => PARIS[u])) continue;
+    // Trains internationaux (Lyria, ICE, TGV vers la Suisse, l'Allemagne…) : gardés pour
+    // leur parcours en France, avec le nom de leur vraie origine / destination à l'étranger
+    const fr = all.map((u, i) => (u.startsWith('87') ? i : -1)).filter((i) => i >= 0);
+    if (fr.length < 2 || fr[fr.length - 1] - fr[0] + 1 !== fr.length) { excludedIntl++; continue; }
+    const ext = [fr[0] > 0 ? foreignName(names.get(all[0])) : null, fr[fr.length - 1] < all.length - 1 ? foreignName(names.get(all[all.length - 1])) : null];
+    if (ext[0] || ext[1]) intl++;
+    rows = fr.map((i) => rows[i]);
+    const uics = fr.map((i) => all[i]);
     const t = trips.get(tid);
     const days = (dates.get(t.service_id) || []).map(dayIdx).filter((d) => d >= 0);
     if (!days.length) continue;
     const stops = rows.map((r, i) => [uics[i], toSec(r.arrival_time), toSec(r.departure_time)]);
-    const sig = t.trip_headsign + '|' + cat + '|' + JSON.stringify(stops);
+    const sig = t.trip_headsign + '|' + cat + '|' + JSON.stringify(stops) + '|' + ext.join('|');
     let k = kept.get(sig);
-    if (!k) kept.set(sig, (k = { num: t.trip_headsign, cat, route: t.route_id, stops, days: new Set() }));
+    if (!k) kept.set(sig, (k = { num: t.trip_headsign, cat, route: t.route_id, stops, days: new Set(), ext: ext[0] || ext[1] ? ext : null }));
     for (const d of days) k.days.add(d);
   }
-  console.log(`Trains retenus : ${kept.size} (exclus car hors de France : ${excludedIntl})`);
+  console.log(`Trains retenus : ${kept.size} (dont ${intl} parcours internationaux limités à la France ; exclus : ${excludedIntl})`);
   return { feed, start, nDays, routes, names, coords, trips: [...kept.values()] };
+}
+
+/** Nom lisible d'une gare étrangère (« MILANO PORTA GARIBALDI », « Zuerich HB »). */
+const UMLAUT = { Zuerich: 'Zürich', Muenchen: 'München', Koeln: 'Köln', Saarbruecken: 'Saarbrücken', Duesseldorf: 'Düsseldorf', Nuernberg: 'Nürnberg', Basel: 'Basel', Geneve: 'Genève' };
+function foreignName(n) {
+  if (!n) return null;
+  let s = n.trim().replace(/\s+/g, ' ');
+  if (s === s.toUpperCase()) s = s.toLowerCase().replace(/(^|[\s\-'(])(\p{L})/gu, (m, a, c) => a + c.toUpperCase()).replace(/\b(Hb|Sbb|Cff)\b/g, (m) => m.toUpperCase());
+  return s.replace(/\b[A-Z][a-z]+\b/g, (w) => UMLAUT[w] || w);
 }
 
 // ---------------------------------------------------------------- réseau ferré (graphe)
@@ -468,7 +485,7 @@ async function main() {
     }
     const bits = new Uint8Array(Math.ceil(tt.nDays / 8));
     for (const d of t.days) bits[d >> 3] |= 1 << (d & 7);
-    return [t.num, t.cat, routeIdx.get(t.route), t.stops, Buffer.from(bits).toString('base64')];
+    return [t.num, t.cat, routeIdx.get(t.route), t.stops, Buffer.from(bits).toString('base64'), ...(t.ext ? [t.ext] : [])];
   });
   const start = `${tt.start.slice(0, 4)}-${tt.start.slice(4, 6)}-${tt.start.slice(6, 8)}`;
   fs.mkdirSync(path.dirname(OUT_SERVER), { recursive: true });

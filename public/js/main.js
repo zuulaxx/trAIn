@@ -3,7 +3,7 @@ import { LiveState, STATUS } from './live.js';
 import { vehicleIcon, arrowIcon, badgeHTML, tagIcon, glIcon, glBadgeHTML } from './icons.js';
 import { TrainLayer, footprint, visualLengths, verticalScale } from './models.js';
 import { railOffsetExpr, RAIL_PX } from './tracks.js';
-import { Mainline, CATS, BRANDS, STOCK } from './mainline.js';
+import { Mainline, CATS, BRANDS } from './mainline.js';
 import { MainlineLayer, glFootprint, consistSVG } from './mainline-models.js';
 import { initSheet } from './sheet.js';
 
@@ -125,7 +125,7 @@ function addMainlineStations() {
 }
 
 function addMainlineIcons() {
-  const kinds = { inoui: ['TGV', CATS.inoui.color], ouigo: ['OUIGO', CATS.ouigo.color], ic: ['IC', CATS.ic.color], icn: ['IC', CATS.icn.color] };
+  const kinds = { inoui: ['TGV', CATS.inoui.color], ouigo: ['OUIGO', CATS.ouigo.color], lyria: ['Lyria', CATS.lyria.color], ice: ['ICE', CATS.ice.color], ic: ['IC', CATS.ic.color], icn: ['IC', CATS.icn.color] };
   for (const [b, v] of Object.entries(BRANDS)) kinds['ter-' + b] = ['TER', v.color];
   for (const [k, [label, color]] of Object.entries(kinds)) {
     map.addImage('gl-' + k, glIcon(label, color), { pixelRatio: 2 });
@@ -429,7 +429,7 @@ function updateVehicles(force = false) {
         properties: {
           ...props, icon: (isSel ? 'glsel-' : 'gl-') + k, tag: (isSel ? 'gltagsel-' : 'gltag-') + k,
           bearing: s.bearing, moving: s.kind === 'moving', halo: isSel ? 'sel' : s.delay >= 300 ? 'delay' : '', color: tr.color,
-          um: isSel ? certainRadius(s, tr.hs ? 'hs' : 'gl') : 0, rank: isSel ? 100 : 3, label: '→ ' + gl.name(tr.dest),
+          um: isSel ? certainRadius(s, tr.hs ? 'hs' : 'gl') : 0, rank: isSel ? 100 : 3, label: '→ ' + gl.destName(tr),
         },
         geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
       });
@@ -758,13 +758,13 @@ function glBoardHTML(uics, now, kind, limit) {
   if (!rows.length) return `<p class="empty">Aucun train ${kind === 'dep' ? 'au départ' : 'à l\'arrivée'} dans les prochaines heures.</p>`;
   let html = '<div class="board">';
   for (const { tr, c, aimed, quai } of rows) {
-    const other = kind === 'dep' ? tr.dest : tr.origin;
+    const otherName = kind === 'dep' ? gl.destName(tr) : gl.originName(tr);
     const late = (kind === 'dep' ? c.D : c.A) - aimed;
     const st = gl.display(tr, now);
     const atPlatform = st?.kind === 'station' && uics.includes(st.st);
-    html += `<button class="brow${c.x || tr.cancelled ? ' cancelled' : ''}" data-gltrain="${esc(tr.id)}" aria-label="${esc(glTitle(tr))} ${kind === 'dep' ? 'vers' : 'de'} ${esc(gl.name(other))}, ${fmt(aimed)}${quai ? ', voie ' + esc(quai) : ''}">
+    html += `<button class="brow${c.x || tr.cancelled ? ' cancelled' : ''}" data-gltrain="${esc(tr.id)}" aria-label="${esc(glTitle(tr))} ${kind === 'dep' ? 'vers' : 'de'} ${esc(otherName)}, ${fmt(aimed)}${quai ? ', voie ' + esc(quai) : ''}">
       <div class="bt">${late >= 60 && !c.x ? `<b class="late">${fmt(aimed + late)}</b><small><s>${fmt(aimed)}</s></small>` : `<b>${fmt(aimed)}</b>`}</div>
-      <div class="bm"><div class="bdest">${esc(gl.name(other))}</div>
+      <div class="bm"><div class="bdest">${esc(otherName)}</div>
         <div class="meta">${glBadge(tr, 'sm')}<span>${esc(tr.num)}</span>${atPlatform ? '<span class="tag info">À quai</span>' : ''}${glDelayTag(c.x || tr.cancelled ? { x: true } : c, kind, now)}${(kind === 'dep' ? tr.dest !== tr.destPlanned : tr.origin !== tr.originPlanned) ? `<span class="tag warn">${kind === 'dep' ? 'Terminus' : 'Origine'} modifié${kind === 'dep' ? '' : 'e'}</span>` : ''}</div>
         ${late >= 60 && tr.messages.find((m) => m.cause) ? `<div class="bcause">${esc(tr.messages.find((m) => m.cause).reason)}</div>` : ''}</div>
       <div class="bq${quai ? '' : ' none'}${quai && quai.length > 3 ? ' long' : ''}" title="Voie">${quai ? esc(quai) : '–'}</div></button>`;
@@ -973,7 +973,7 @@ function historyHTML(tr) {
     const p = trains[0];
     const l = p.last;
     html += `<li><button class="link" data-gltrain="${esc(p.id)}">${glBadge(p, 'sm')} ${esc(glTitle(p))}${trains.length > 1 ? ` + ${trains.slice(1).map((x) => esc(x.num)).join(', ')} <small>(rames couplées)</small>` : ''}</button>
-      <div>${esc(gl.name(p.origin))} → ${esc(gl.name(p.dest))}</div>
+      <div>${esc(gl.originName(p))} → ${esc(gl.destName(p))}</div>
       <div class="meta">Arrivée ${timeHTML(l.aA, l.A, l.x)}${p.arrDelay >= 60 ? ` · <span class="late">+${minTxt(p.arrDelay)}</span>` : ' · à l\'heure'}${p.messages.find((m) => m.cause) ? ` · ${esc(p.messages.find((m) => m.cause).reason)}` : ''}</div></li>`;
   }
   html += `</ol><p class="note">La SNCF indique que la rame a été retardée sur son trajet précédent${h[0].at ? ` à ${esc(gl.name(h[0].at))}` : ''}, sans dire lequel : c'est le train de même type arrivé juste avant dans cette gare (déduction).</p></section>`;
@@ -999,20 +999,19 @@ function renderGlTrain(id, now) {
   } else if (now < first.D) where = `Pas encore en circulation : à quai à <b>${esc(gl.name(first.st))}</b> environ 20 min avant son départ (${fmt(first.D)})`;
   else where = 'Parcours terminé';
   const delay = s ? s.delay : now < first.D ? tr.depDelay : tr.arrDelay;
-  const st = STOCK[tr.stock];
   const partners = tr.partners.filter((p) => !p.cancelled);
   const brand = tr.cat === 'ter' ? BRANDS[tr.brand] : null;
   const q = (x, kind) => (kind === 'dep' ? x.qD || x.qA : x.qA || x.qD);
   const destChanged = tr.dest !== tr.destPlanned, originChanged = tr.origin !== tr.originPlanned;
   const canFollow = glFollowable(tr, now);
   let html = `<div class="p-head"><h2 id="panel-title" style="display:flex;gap:10px;align-items:center">${glBadge(tr, 'lg')} <span>${esc(glTitle(tr))}</span></h2>
-    <div class="sub"><b>${esc(gl.name(tr.origin))} → ${esc(gl.name(tr.dest))}</b></div>
+    <div class="sub"><b>${esc(gl.originName(tr))} → ${esc(gl.destName(tr))}</b></div>
     ${destChanged || originChanged ? `<div class="sub">${destChanged ? `<span class="tag warn">Terminus modifié</span> au lieu de <s>${esc(gl.name(tr.destPlanned))}</s>` : ''}${originChanged ? ` <span class="tag warn">Origine modifiée</span> au lieu de <s>${esc(gl.name(tr.originPlanned))}</s>` : ''}</div>` : ''}
     <div class="sub">${brand ? `${esc(brand.region)}${tr.route?.[0] ? ' · ligne ' + esc(tr.route[0]) : ''}` : esc(CATS[tr.cat].label)}${tr.added ? ' · <span class="tag info">Train ajouté</span>' : ''}
     ${tr.cancelled ? '' : delay >= 60 ? `<span class="tag warn">Retard +${minTxt(delay)}</span>` : tr.rt ? '<span class="tag ok">À l\'heure</span>' : ''}</div>
     <div class="glends">
-      <div><small>Départ</small><b>${timeHTML(first.aD, first.D, tr.cancelled)}</b><span>${esc(gl.name(first.st))}</span><span class="voie${q(first, 'dep') ? '' : ' none'}">${q(first, 'dep') ? esc(voieTxt(q(first, 'dep'))) : 'Voie à venir'}</span></div>
-      <div><small>Arrivée</small><b>${timeHTML(last.aA, last.A, tr.cancelled)}</b><span>${esc(gl.name(last.st))}</span><span class="voie${q(last, 'arr') ? '' : ' none'}">${q(last, 'arr') ? esc(voieTxt(q(last, 'arr'))) : 'Voie à venir'}</span></div>
+      <div><small>${tr.extFrom && tr.origin === tr.originPlanned ? 'Entrée en France' : 'Départ'}</small><b>${timeHTML(first.aD, first.D, tr.cancelled)}</b><span>${esc(gl.name(first.st))}</span><span class="voie${q(first, 'dep') ? '' : ' none'}">${q(first, 'dep') ? esc(voieTxt(q(first, 'dep'))) : 'Voie à venir'}</span></div>
+      <div><small>${tr.extTo && tr.dest === tr.destPlanned ? 'Dernier arrêt en France' : 'Arrivée'}</small><b>${timeHTML(last.aA, last.A, tr.cancelled)}</b><span>${esc(gl.name(last.st))}</span><span class="voie${q(last, 'arr') ? '' : ' none'}">${q(last, 'arr') ? esc(voieTxt(q(last, 'arr'))) : 'Voie à venir'}</span></div>
     </div>
     ${delaySummary(tr, now)}
     <div class="sub" style="margin-top:6px">${where}</div>
@@ -1021,11 +1020,10 @@ function renderGlTrain(id, now) {
       <button class="btn ${glRoute.id === tr.id ? 'primary' : ''}" id="btn-gl-route" aria-pressed="${glRoute.id === tr.id}">${glRoute.id === tr.id ? '✓ Masquer le trajet' : 'Voir le trajet'}</button>
     </div></div><div class="p-body">
     ${messagesHTML(tr)}
-    <section class="compo"><h3>${units > 1 ? 'Train long' : 'Composition'}</h3>
+    <section class="compo"><h3>${units > 1 ? `Train long : ${units} rames attelées` : '1 rame'}</h3>
       <div class="consist-wrap">${consistSVG(tr.stock, units, tr.livery)}</div>
-      <p>${units > 1 ? `${units} rames` : '1 rame'} « ${esc(st.name)} » · ${esc(st.desc)}${units > 1 ? ' chacune' : ''} · ≈ ${(st.seats * units).toLocaleString('fr-FR')} places</p>
-      ${partners.length ? `<p class="couple">Unité multiple : circule attelé à ${partners.map((p) => `<button class="link" data-gltrain="${esc(p.id)}">${esc(glTitle(p))} → ${esc(gl.name(p.dest))}</button>`).join(', ')} sur la partie commune du trajet.</p>` : ''}
-      <p class="note" style="margin-top:4px">Matériel habituel de la ligne : la composition exacte du jour n'est pas publiée en données ouvertes.${partners.length ? ' Les rames couplées sont repérées par leurs horaires communs.' : ''}</p>
+      ${partners.length ? `<p class="couple">Circule attelé à ${partners.map((p) => `<button class="link" data-gltrain="${esc(p.id)}">${esc(glTitle(p))} → ${esc(gl.destName(p))}</button>`).join(', ')} sur la partie commune du trajet.</p>` : ''}
+      <p class="note" style="margin-top:4px">Nombre de rames d'après les horaires SNCF${partners.length ? ' (rames attelées repérées par leurs horaires communs)' : ''}. Le modèle exact, le nombre de voitures et de places ne sont pas publiés en données ouvertes : ils ne sont pas indiqués, le dessin est indicatif.</p>
     </section>
     ${historyHTML(tr)}
     <ol class="stops" style="--lc:${tr.color}">`;
@@ -1219,7 +1217,7 @@ function bindMapEvents() {
     const p = e.features[0].properties;
     if (p.id.startsWith('gl:')) {
       const tr = gl?.trains.get(p.id.slice(3));
-      if (tr) pop.setLngLat(e.lngLat).setHTML(`<div class="hover-pop">${glBadge(tr, 'sm')} ${esc(tr.num)} → ${esc(gl.name(tr.dest))}</div>`).addTo(map);
+      if (tr) pop.setLngLat(e.lngLat).setHTML(`<div class="hover-pop">${glBadge(tr, 'sm')} ${esc(tr.num)} → ${esc(gl.destName(tr))}</div>`).addTo(map);
       return;
     }
     const j = live.journeys.get(p.id);
@@ -1262,7 +1260,7 @@ function renderResults() {
   results.innerHTML = items.map((r, i) => {
     if (r.type === 'gltrain') {
       const tr = gl.trains.get(r.id);
-      return `<li id="opt-${i}" role="option" aria-selected="${i === active}" data-i="${i}">${glBadge(tr, 'sm')} <span><b>${esc(tr.num)}</b> ${esc(gl.name(tr.origin))} → ${esc(gl.name(tr.dest))}</span><span class="kind">Train</span></li>`;
+      return `<li id="opt-${i}" role="option" aria-selected="${i === active}" data-i="${i}">${glBadge(tr, 'sm')} <span><b>${esc(tr.num)}</b> ${esc(gl.originName(tr))} → ${esc(gl.destName(tr))}</span><span class="kind">Train</span></li>`;
     }
     if (r.type === 'glstation') {
       const s = gl.stations[r.id];
@@ -1334,7 +1332,7 @@ $('#btn-lines').addEventListener('click', (e) => {
 function renderLegend() {
   const groups = [['metro', 'Métro'], ['rer', 'RER'], ['train', 'Transilien']];
   $('#legend-list').innerHTML = groups.map(([m, label]) => `<h3>${label}</h3><div class="legend-grid">${net.lineList.filter((l) => l.mode === m).map((l) => `<button data-line="${l.id}" aria-pressed="${highlight === l.id}">${badgeHTML(l, 'lg')}</button>`).join('')}</div>`).join('') +
-    (gl ? `<h3>Grandes lignes (départ ou arrivée à Paris)</h3><ul class="gl-legend">${['inoui', 'ouigo', 'ic'].map((c) => `<li>${glBadgeHTML(CATS[c].short, CATS[c].color)} ${CATS[c].label}</li>`).join('')}${Object.values(BRANDS).map((b) => `<li>${glBadgeHTML('TER', b.color)} ${b.label} <small>(${b.region})</small></li>`).join('')}</ul>` : '');
+    (gl ? `<h3>Grandes lignes (départ ou arrivée à Paris)</h3><ul class="gl-legend">${['inoui', 'ouigo', 'lyria', 'ice', 'ic'].map((c) => `<li>${glBadgeHTML(CATS[c].short, CATS[c].color)} ${CATS[c].label}</li>`).join('')}${Object.values(BRANDS).map((b) => `<li>${glBadgeHTML('TER', b.color)} ${b.label} <small>(${b.region})</small></li>`).join('')}</ul>` : '');
 }
 
 // ------------------------------------------------------------------ démarrage
