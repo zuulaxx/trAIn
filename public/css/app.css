@@ -670,3 +670,5 @@ button { font: inherit; color: inherit; cursor: pointer; -webkit-user-select: no
 }
 .aboard > b { font-size: 1rem; }
 .aboard small { color: var(--muted); }
+.aboard .alts { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(31, 179, 90, .3); font-size: .88rem; color: var(--muted); }
+.aboard .alts .link { text-align: left; font-weight: 650; }

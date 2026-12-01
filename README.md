@@ -177,7 +177,15 @@ position :
   retenu après davantage de mesures (environ 25 s et 300 m). Sa position est alors
   recalée sur votre GPS et l'écart est indiqué.
 - **Votre GPS corrige la carte** : une fois à bord, le train est placé à votre position,
-  ramenée sur la voie, au lieu de sa position calculée d'après les horaires.
+  ramenée sur la voie, au lieu de sa position calculée d'après les horaires. C'est la
+  seule position sûre : si le train estimé de derrière (ou de devant) le chevauche, c'est
+  lui qui s'écarte (il recule ou avance), jamais le vôtre. Cette correction n'est visible
+  que sur votre téléphone : les autres utilisateurs voient la position estimée.
+- **Doute** : quand les horaires sont décalés, le train de devant et celui de derrière
+  peuvent tous deux coller à votre trajet. Le plus proche est retenu, mais la fiche
+  l'indique (« Pas sûr à 100 % ») et propose l'autre en un appui. À un embranchement, si
+  le train retenu part sur l'autre branche alors que vous continuez, le site corrige
+  tout seul (« Correction : vous êtes en fait à bord du… »).
 - **Sous terre, sans GPS** : le train reste suivi, avec sa position estimée (point gris).
   L'écart constaté avec le GPS avant la perte du signal est conservé.
 - **Descente** : si de bonnes positions GPS vous placent durablement hors du train

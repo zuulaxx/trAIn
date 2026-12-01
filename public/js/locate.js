@@ -175,6 +175,25 @@ export class BoardDetector {
   }
 
   /**
+   * Autres trains qui correspondent aussi bien aux dernières positions que le train
+   * retenu : quand les horaires sont décalés, deux trains d'une même ligne peuvent
+   * « coller » (celui de devant et celui de derrière). Triés du plus proche au plus loin.
+   * Renvoie [{ key, sg }] (sg > 0 : la position estimée de ce train est derrière vous).
+   */
+  alternatives() {
+    const ab = this.aboard;
+    if (!ab) return [];
+    const out = [];
+    for (const [key, a] of this.ev) {
+      if (key === ab.key || a.length < BOARD_N) continue;
+      if (this.muted.get(key) > a[a.length - 1].t) continue;
+      if (!a.slice(-BOARD_N).every((x) => x.ok || x.loose)) continue;
+      out.push({ key, sg: a[a.length - 1].sg, gap: a[a.length - 1].gap });
+    }
+    return out.sort((x, y) => x.gap - y.gap);
+  }
+
+  /**
    * Train qui correspond durablement aux dernières positions (le plus proche si plusieurs).
    * À défaut, le train le plus proche sur la même voie et dans le même sens, même loin
    * de sa position estimée (loose : ses horaires sont faux, le GPS les corrige).

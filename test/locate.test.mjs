@@ -127,3 +127,15 @@ test('train recalé : on reste à bord tant que l\'écart reste le même, descen
   const ev2 = ride(det, { t0: 140, n: 15, user: () => at(2100, 8), trains: (t) => [{ key: 'L', path, vAlong: 2100 + 1800 + 20 * t, radius: 100 }] });
   assert.deepEqual(ev2.map((e) => e.type), ['leave']);
 });
+
+test('deux trains collent (horaires décalés) : le doute est signalé', () => {
+  const det = new BoardDetector();
+  ride(det, { trains: (t) => [
+    { key: 'A', path, vAlong: 15 * t + 150, radius: 400 },  // estimé 150 m devant
+    { key: 'B', path, vAlong: 15 * t - 450, radius: 400 },  // estimé 450 m derrière
+  ] });
+  assert.equal(det.aboard?.key, 'A');
+  const alts = det.alternatives();
+  assert.deepEqual(alts.map((a) => a.key), ['B']);
+  assert.ok(alts[0].sg > 0); // B est estimé derrière l'utilisateur
+});
