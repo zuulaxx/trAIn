@@ -1,0 +1,407 @@
+/**
+ * Grandes lignes SNCF au départ ou à l'arrivée de Paris : TGV INOUI, OUIGO,
+ * Intercités, TER (Mobigo, Rémi, Nomad, Fluo, TER Hauts-de-France).
+ *
+ * Comme pour IDFM, la SNCF ne publie pas la position GPS de ses trains : la position
+ * est calculée à partir des horaires temps réel (retards annoncés). Entre deux
+ * arrêts, le train accélère, roule à vitesse de croisière puis freine ; un TGV
+ * roule plus vite sur ligne à grande vitesse que sur ligne classique.
+ */
+import { Path, decodePolyline, normalize } from './network.js';
+
+export const CATS = {
+  inoui: { label: 'TGV INOUI', short: 'TGV', color: '#9B2743', text: '#ffffff' },
+  ouigo: { label: 'OUIGO', short: 'OUIGO', color: '#0088CE', text: '#ffffff' },
+  ic: { label: 'Intercités', short: 'IC', color: '#253C83', text: '#ffffff' },
+  icn: { label: 'Intercités de nuit', short: 'IC', color: '#1B2550', text: '#ffffff' },
+  ter: { label: 'TER', short: 'TER', color: '#5A6B7D', text: '#ffffff' },
+};
+
+// Marques régionales des TER (couleurs indicatives)
+export const BRANDS = {
+  mobigo: { label: 'Mobigo', region: 'Bourgogne-Franche-Comté', color: '#6FAA1E' },
+  remi: { label: 'Rémi', region: 'Centre-Val de Loire', color: '#D2004F' },
+  nomad: { label: 'Nomad', region: 'Normandie', color: '#C8102E' },
+  fluo: { label: 'Fluo', region: 'Grand Est', color: '#E35205' },
+  hdf: { label: 'TER Hauts-de-France', region: 'Hauts-de-France', color: '#2457A6' },
+};
+
+/**
+ * Matériel roulant habituel. La composition réelle du jour n'est pas publiée en
+ * données ouvertes : c'est le matériel le plus courant sur la ligne.
+ */
+export const STOCK = {
+  tgv: { name: 'TGV Duplex', desc: '2 motrices + 8 voitures à deux niveaux', seats: 510, unitLen: 200 },
+  ouigo: { name: 'TGV Duplex OUIGO', desc: '2 motrices + 8 voitures à deux niveaux', seats: 634, unitLen: 200 },
+  corail: { name: 'Locomotive + voitures Corail', desc: '1 locomotive électrique + 8 voitures', seats: 560, unitLen: 230 },
+  corailN: { name: 'Locomotive + voitures-couchettes', desc: '1 locomotive électrique + 10 voitures', seats: 400, unitLen: 280 },
+  ouigoTc: { name: 'OUIGO Train Classique', desc: '1 locomotive électrique + 7 voitures Corail', seats: 500, unitLen: 205 },
+  regiolis: { name: 'Regiolis (Coradia Polyvalent)', desc: 'automotrice à un niveau, 6 voitures', seats: 355, unitLen: 110 },
+  regio2n: { name: 'Regio 2N', desc: 'automotrice à deux niveaux, 7 voitures', seats: 505, unitLen: 110 },
+  omneo: { name: 'Omneo Premium (Regio 2N)', desc: 'automotrice à deux niveaux, 8 voitures', seats: 440, unitLen: 135 },
+};
+
+const PARIS_NAMES = new Set(['87271007', '87113001', '87686006', '87686667', '87547000', '87391003', '87391102', '87384008']);
+const HS = new Set(['inoui', 'ouigo']);
+const M_LAT = 111320;
+
+/** Région (marque TER) d'un train selon sa gare parisienne et sa ligne. */
+export function brandOf(tr) {
+  const ends = [tr.stops[0]?.st, tr.stops[tr.stops.length - 1]?.st];
+  const p = ends.find((u) => PARIS_NAMES.has(u)) || '';
+  const code = tr.route?.[0] || '';
+  const long = (tr.route?.[1] || '').toUpperCase();
+  if (p === '87271007') return 'hdf';
+  if (p === '87113001') return 'fluo';
+  if (p === '87384008') return 'nomad';
+  if (p === '87391003' || p === '87391102') return /GRANVILLE|ARGENTAN/.test(long) ? 'nomad' : 'remi';
+  if (p === '87547000') return 'remi';
+  if (/^K(2|5)\+/.test(code)) return 'remi';
+  return 'mobigo';
+}
+
+/** Matériel habituel d'un train. */
+export function stockOf(tr) {
+  if (tr.cat === 'inoui') return 'tgv';
+  if (tr.cat === 'ouigo') return /^4/.test(tr.num) ? 'ouigoTc' : 'ouigo';
+  if (tr.cat === 'ic') return 'corail';
+  if (tr.cat === 'icn') return 'corailN';
+  const b = tr.brand, code = tr.route?.[0] || '', long = (tr.route?.[1] || '').toUpperCase();
+  if (b === 'nomad') return /\+/.test(code) ? 'omneo' : /GRANVILLE|ARGENTAN/.test(long) ? 'regiolis' : 'regio2n';
+  if (b === 'fluo') return 'regiolis';
+  if (b === 'mobigo') return /^P(15|25|31)$/.test(code) ? 'regiolis' : 'regio2n';
+  if (b === 'remi') return /^P10$/.test(code) ? 'regiolis' : 'regio2n';
+  return 'regio2n';
+}
+
+/** Couleurs de livrée [principale, secondaire] d'un train. */
+export function liveryOf(tr) {
+  if (tr.stock === 'ouigo' || tr.stock === 'ouigoTc') return ['#0088CE', '#E5007D'];
+  if (tr.cat === 'inoui') return ['#3D3A46', '#A3195B'];
+  if (tr.cat === 'ic' || tr.cat === 'icn') return ['#253C83', '#6A8FD4'];
+  const c = BRANDS[tr.brand]?.color || '#5A6B7D';
+  return [c, shade(c, 0.55)];
+}
+
+function shade(hex, k) {
+  const n = parseInt(hex.slice(1), 16);
+  const f = (x) => Math.round(x * k).toString(16).padStart(2, '0');
+  return '#' + f(n >> 16) + f((n >> 8) & 255) + f(n & 255);
+}
+
+/** Couleur de pastille d'un train (catégorie, ou marque régionale pour les TER). */
+export function colorOf(tr) {
+  return tr.cat === 'ter' ? BRANDS[tr.brand]?.color || CATS.ter.color : CATS[tr.cat].color;
+}
+
+// ---------------------------------------------------------------- tracés pondérés
+/**
+ * Polyligne avec une « distance-temps » : un TGV parcourt une LGV environ deux fois
+ * plus vite qu'une ligne classique ; la progression en temps se répartit en conséquence.
+ */
+class WPath extends Path {
+  constructor(pts, weights) {
+    super(pts);
+    this.wc = [0];
+    for (let i = 1; i < pts.length; i++) this.wc.push(this.wc[i - 1] + (this.cum[i] - this.cum[i - 1]) * (weights ? weights[i - 1] : 1));
+    this.wlen = this.wc[this.wc.length - 1];
+  }
+  /** Distance réelle (m) correspondant à une fraction de « distance-temps ». */
+  dist(f) {
+    const W = Math.max(0, Math.min(1, f)) * this.wlen;
+    const { wc, cum } = this;
+    let lo = 0, hi = wc.length - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (wc[m] <= W) lo = m; else hi = m; }
+    const span = wc[hi] - wc[lo] || 1;
+    return cum[lo] + ((W - wc[lo]) / span) * (cum[hi] - cum[lo]);
+  }
+}
+
+/** Fraction de distance parcourue à l'instant t d'un trajet de durée T (accélération, croisière, freinage). */
+export function motion(t, T, ta) {
+  if (T <= 0) return 1;
+  t = Math.max(0, Math.min(T, t));
+  ta = Math.min(ta, T / 3);
+  const v = 1 / (T - ta);
+  if (t < ta) return (0.5 * v * t * t) / ta;
+  if (t > T - ta) return 1 - (0.5 * v * (T - t) * (T - t)) / ta;
+  return 0.5 * v * ta + v * (t - ta);
+}
+
+// ---------------------------------------------------------------- moteur
+export class Mainline {
+  constructor(geo) {
+    this.geo = geo;
+    this.stations = {};
+    for (const [uic, [name, lon, lat, paris]] of Object.entries(geo.stations)) {
+      this.stations[uic] = { id: uic, name, lon, lat, paris: !!paris, key: normalize(name) };
+    }
+    this._chains = new Map();
+    this._paths = new Map();
+    this.trains = new Map();
+    this.memo = new Map();
+    this.src = null;
+    this.t = 0;
+  }
+
+  chain(i) {
+    let c = this._chains.get(i);
+    if (!c) { c = decodePolyline(this.geo.chains[i]); this._chains.set(i, c); }
+    return c;
+  }
+
+  /** Toutes les voies empruntées (pour le dessin) : [{ coords, lgv }]. */
+  rails() {
+    return this.geo.chains.map((_, i) => ({ coords: this.chain(i), lgv: !!this.geo.lgv[i] }));
+  }
+
+  stationPt(uic) { const s = this.stations[uic]; return s ? [s.lon, s.lat] : null; }
+
+  /** Tracé entre deux gares consécutives. */
+  legPath(a, b, hs) {
+    const key = a + '>' + b + (hs ? '' : '~');
+    if (this._paths.has(key)) return this._paths.get(key);
+    let route = this.geo.segs[key];
+    if (route === undefined) route = this.geo.segs[a + '>' + b + (hs ? '~' : '')];
+    const pts = [], w = [];
+    if (route) {
+      for (const c of route) {
+        let p = this.chain(Math.abs(c) - 1);
+        if (c < 0) p = [...p].reverse();
+        const wt = hs ? (this.geo.lgv[Math.abs(c) - 1] ? 1 : 1.9) : 1;
+        for (const q of p) {
+          const last = pts[pts.length - 1];
+          if (last && last[0] === q[0] && last[1] === q[1]) continue;
+          if (pts.length) w.push(wt);
+          pts.push(q);
+        }
+      }
+    }
+    if (pts.length < 2) {
+      pts.length = 0; w.length = 0;
+      const pa = this.stationPt(a), pb = this.stationPt(b);
+      if (pa) pts.push(pa);
+      if (pb) { pts.push(pb); if (pa) w.push(1); }
+    }
+    const path = pts.length ? new WPath(pts, w) : null;
+    this._paths.set(key, path);
+    return path;
+  }
+
+  ingest(data) {
+    const t0 = data.t;
+    this.t = data.t;
+    this.src = data.src;
+    const next = new Map();
+    for (const [id, num, cat, ri, rawStops, flags, rec, cp] of data.trains) {
+      const abs = (x) => (x == null ? null : t0 + x);
+      const stops = [];
+      for (const [st, aA, aD, eA, eD, qA, qD, f, name] of rawStops) {
+        if (!this.stations[st]) {
+          if (!name) continue; // gare inconnue (train ajouté) sans nom : ignorée
+          this.stations[st] = { id: st, name, lon: null, lat: null, key: normalize(name), unknown: true };
+        }
+        const s = { st, aA: abs(aA ?? aD), aD: abs(aD ?? aA), qA, qD, x: !!(f & 1), extra: !!(f & 2) };
+        s.A = abs(eA) ?? s.aA;
+        s.D = abs(eD) ?? s.aD;
+        if (s.D < s.A) s.D = s.A;
+        stops.push(s);
+      }
+      if (stops.length < 2) continue;
+      const tr = {
+        id, num, cat, route: ri >= 0 ? data.routes[ri] : null, stops,
+        cancelled: !!(flags & 1), rt: !!(flags & 2), added: !!(flags & 4), rec: rec == null ? null : t0 + rec, cp: cp || [],
+      };
+      tr.hs = HS.has(cat);
+      tr.brand = cat === 'ter' ? brandOf(tr) : null;
+      tr.stock = stockOf(tr);
+      tr.livery = liveryOf(tr);
+      tr.color = colorOf(tr);
+      tr.origin = stops[0].st;
+      tr.dest = stops[stops.length - 1].st;
+      tr.route_ = stops.filter((s) => !s.x && this.stations[s.st]?.lon != null);
+      tr.legs = [];
+      for (let k = 0; k < tr.route_.length - 1; k++) tr.legs.push(this.legPath(tr.route_[k].st, tr.route_[k + 1].st, tr.hs));
+      next.set(id, tr);
+    }
+    // Rames couplées (TGV en unité multiple) : tronçon commun
+    for (const tr of next.values()) {
+      tr.partners = tr.cp.map((id) => next.get(id)).filter(Boolean);
+    }
+    this.trains = next;
+    this._pos = null;
+  }
+
+  label(tr) { return `${CATS[tr.cat].label} ${tr.num}`; }
+  name(uic) { return this.stations[uic]?.name || uic; }
+
+  /**
+   * État d'un train à l'instant `now` : à quai, en marche (fraction du trajet),
+   * ou null s'il n'est pas en circulation.
+   */
+  rawState(tr, now) {
+    if (tr.cancelled) return null;
+    const r = tr.route_;
+    if (r.length < 2) return null;
+    const first = r[0], last = r[r.length - 1];
+    // Au départ : le train est à quai 20 min avant (voie affichée)
+    if (now < first.D) {
+      if (first.D - now > 20 * 60) return null;
+      return { kind: 'station', st: first.st, idx: 0, next: 0, origin: true, ...this.onTrack(tr, 0) };
+    }
+    for (let k = 0; k < r.length; k++) {
+      const c = r[k];
+      if (k > 0 && now >= c.A && now <= c.D) return { kind: 'station', st: c.st, idx: k, next: k + 1, ...this.onTrack(tr, k) };
+      const n = r[k + 1];
+      if (n && now >= c.D && now < n.A) {
+        const path = tr.legs[k];
+        if (!path) return null;
+        const T = n.A - c.D;
+        const f = motion(now - c.D, T, tr.hs ? 240 : 100);
+        const d = path.dist(f);
+        return { kind: 'moving', from: c.st, to: n.st, idx: k, next: k + 1, path, f: path.length ? d / path.length : 0 };
+      }
+    }
+    // Arrivé au terminus : affiché 3 min à quai
+    if (now - last.A < 180) return { kind: 'station', st: last.st, idx: r.length - 1, next: r.length, terminus: true, ...this.onTrack(tr, r.length - 1) };
+    return null;
+  }
+
+  onTrack(tr, k) {
+    const p = tr.legs[k] || null;
+    if (p) return { path: p, f: 0 };
+    const q = tr.legs[k - 1] || null;
+    if (q) return { path: q, f: 1 };
+    return { path: null, f: 0 };
+  }
+
+  state(tr, now) {
+    const s = this.rawState(tr, now);
+    if (!s) return null;
+    let pos;
+    if (s.path) pos = s.path.at(s.f * s.path.length);
+    else { const p = this.stationPt(s.st); pos = { lon: p[0], lat: p[1], bearing: 0 }; }
+    if (s.kind === 'station' && s.path) pos.bearing = s.path.at(Math.max(0, Math.min(s.path.length, s.f * s.path.length + (s.f ? -5 : 5)))).bearing;
+    return { ...s, ...pos, delay: this.delay(tr, now), ...this.uncertainty(tr, s, now) };
+  }
+
+  /** Précision : temps réel reçu ou non, âge de l'information SNCF. */
+  uncertainty(tr, s, now) {
+    if (!tr.rt) return { unc: 120, age: null, theoretical: true };
+    const age = Math.max(0, now - (tr.rec ?? this.src ?? this.t));
+    return { unc: Math.round(Math.hypot(40, 0.15 * Math.min(age, 1800))), age: Math.round(age) };
+  }
+
+  delay(tr, now) {
+    const c = tr.route_.find((x) => x.D >= now) || tr.route_[tr.route_.length - 1];
+    if (!c) return 0;
+    const ref = c.A >= now && c.aA != null ? c.A - c.aA : c.D - c.aD;
+    return ref || 0;
+  }
+
+  /**
+   * Positions de tous les trains. Les rames couplées (unité multiple) qui roulent
+   * ensemble ne sont dessinées qu'une fois, avec 2 rames.
+   */
+  positions(now) {
+    if (this._pos && this._pos.now === now) return this._pos.list;
+    const all = new Map();
+    for (const tr of this.trains.values()) {
+      const s = this.state(tr, now);
+      if (s) all.set(tr.id, { tr, s, units: 1 });
+    }
+    for (const x of all.values()) {
+      if (x.hidden || !x.tr.partners.length) continue;
+      for (const p of x.tr.partners) {
+        const y = all.get(p.id);
+        if (!y || y.hidden || y === x) continue;
+        // ensemble si au même endroit (même gare, ou même tronçon entre les mêmes gares)
+        const same = (x.s.kind === 'station' && y.s.kind === 'station' && x.s.st === y.s.st) ||
+          (x.s.kind === 'moving' && y.s.kind === 'moving' && x.s.from === y.s.from && x.s.to === y.s.to);
+        if (!same) continue;
+        // la rame affichée : celle qui va le plus loin (elle porte le parcours complet)
+        const lead = x.tr.stops.length >= y.tr.stops.length ? x : y, other = lead === x ? y : x;
+        other.hidden = true;
+        lead.units += other.units;
+        (lead.with ||= []).push(other.tr.id, ...(other.with || []));
+        if (lead === y) break;
+      }
+    }
+    const list = [...all.values()].filter((x) => !x.hidden);
+    this._pos = { now, list, byId: new Map([...all.values()].map((x) => [x.tr.id, x])) };
+    return list;
+  }
+
+  /** Position affichée d'un train (une rame couplée renvoie celle du train qui la porte). */
+  display(tr, now) {
+    if (!this._pos || Math.abs(this._pos.now - now) > 2) this.positions(now);
+    const x = this._pos.byId.get(tr.id);
+    if (!x) return null;
+    if (x.hidden) {
+      const lead = this._pos.list.find((y) => y.with?.includes(tr.id));
+      return lead ? { ...lead.s, units: lead.units, coupledWith: lead.tr.id } : { ...x.s, units: 1 };
+    }
+    return { ...x.s, units: x.units, with: x.with };
+  }
+
+  /**
+   * Tableau des départs (ou arrivées) d'une gare : trains qui y partent (y
+   * arrivent), triés par heure prévue, dans la fenêtre envoyée par le serveur.
+   */
+  board(uic, now, kind = 'dep', limit = 15) {
+    const set = new Set(Array.isArray(uic) ? uic : [uic]);
+    const out = [];
+    for (const tr of this.trains.values()) {
+      const n = tr.stops.length;
+      for (let k = 0; k < n; k++) {
+        const c = tr.stops[k];
+        if (!set.has(c.st)) continue;
+        if (kind === 'dep' && k === n - 1) break;
+        if (kind === 'arr' && k === 0) break;
+        const t = kind === 'dep' ? c.D : c.A;
+        const aimed = kind === 'dep' ? c.aD : c.aA;
+        // un train affiché « à quai » reste au tableau jusqu'à son départ réel
+        if (t < now - 60 && !(kind === 'arr' && now - t < 300)) break;
+        out.push({ tr, c, k, t, aimed, quai: kind === 'dep' ? c.qD || c.qA : c.qA || c.qD });
+        break;
+      }
+    }
+    out.sort((a, b) => a.aimed - b.aimed || a.tr.num.localeCompare(b.tr.num));
+    return out.slice(0, limit);
+  }
+
+  /** Gares desservies et trains (numéro) correspondant à une recherche. */
+  search(q, limit = 8) {
+    const n = normalize(q);
+    if (!n) return [];
+    const res = [];
+    const num = n.replace(/^(tgv|train|ter|ouigo|ic|intercites|inoui)\s*/, '');
+    if (/^\d{3,6}$/.test(num)) {
+      for (const tr of this.trains.values()) if (tr.num === num || tr.num.startsWith(num)) res.push({ type: 'gltrain', id: tr.id, score: tr.num === num ? -1 : 0.5 });
+    }
+    for (const s of Object.values(this.stations)) {
+      if (s.lon == null) continue;
+      const i = s.key.indexOf(n);
+      if (i < 0) continue;
+      res.push({ type: 'glstation', id: s.id, score: (i === 0 ? 2.2 : s.key[i - 1] === ' ' ? 3.2 : 4.2) + s.key.length / 1000 - (s.paris ? 0.5 : 0) });
+    }
+    return res.sort((a, b) => a.score - b.score).slice(0, limit);
+  }
+
+  /** Gare grandes lignes la plus proche d'un point (m), ou null. */
+  nearest(lon, lat, maxM = 400) {
+    let best = null;
+    for (const s of Object.values(this.stations)) {
+      if (s.lon == null) continue;
+      const dx = (s.lon - lon) * M_LAT * Math.cos((lat * Math.PI) / 180), dy = (s.lat - lat) * M_LAT;
+      const d = Math.hypot(dx, dy);
+      if (d <= maxM && (!best || d < best.d)) best = { s, d };
+    }
+    return best?.s || null;
+  }
+}
+
+/** Côté de circulation : à gauche en France, à droite en Alsace-Moselle (héritage allemand). */
+export function glDrivingSide(lon, lat) {
+  return lon > 5.85 && lat > 47.4 && lat < 49.55 ? 1 : -1;
+}

@@ -20,3 +20,10 @@ crons = ["*/10 * * * *"]
 SERVER_URL = "https://train-idf.onrender.com"
 # Le secret ACCESS_TOKEN s'ajoute dans le tableau de bord Cloudflare
 # (Worker → Settings → Variables and Secrets), avec la même valeur que sur Render.
+
+# Prévisualisations des branches (Cloudflare Workers Builds, hors branche principale).
+# Wrangler exige ce bloc pour les construire. Elles utilisent le même serveur temps
+# réel, qui n'est que relayé : sans le secret ACCESS_TOKEN dans l'environnement de
+# prévisualisation, le temps réel y est refusé (403) et aucun appel IDFM n'est consommé.
+[previews.vars]
+SERVER_URL = "https://train-idf.onrender.com"

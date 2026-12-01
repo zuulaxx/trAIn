@@ -1,7 +1,9 @@
-# trAIn — Métro, RER et Transilien en direct
+# trAIn — Métro, RER, Transilien et grandes lignes en direct
 
 Carte 3D d'Île-de-France qui montre **en temps réel** tous les métros, RER et trains
-Transilien, avec leurs couleurs et pictogrammes officiels.
+Transilien, avec leurs couleurs et pictogrammes officiels, ainsi que **tous les trains
+grandes lignes qui partent de Paris ou y arrivent** (TGV INOUI, OUIGO, Intercités, TER),
+partout en France.
 
 - **Rames 3D réalistes** (three.js), peintes aux couleurs de leur ligne. Chaque mode a son
   propre modèle :
@@ -21,12 +23,40 @@ Transilien, avec leurs couleurs et pictogrammes officiels.
 - Filtres Métro / RER / Train, vue 2D/3D, mode « A+ » (trains et textes agrandis).
 - Halo **orange** : retard de 2 minutes ou plus. Halo **rouge** : train à l'arrêt ou ralenti.
 
+### Grandes lignes (comme dans SNCF Connect)
+
+- **Trains affichés** : TGV INOUI, OUIGO (grande vitesse et Train Classique), Intercités,
+  Intercités de nuit et TER (Mobigo, Rémi, Nomad, Fluo, TER Hauts-de-France…) qui
+  **partent d'une gare parisienne ou y arrivent** (Nord, Est, Lyon, Bercy, Austerlitz,
+  Montparnasse, Saint-Lazare). Exemple : le Mobigo Paris-Bercy → Laroche-Migennes, ou
+  Paris-Bercy → Lyon Part-Dieu avec ses 17 arrêts intermédiaires.
+  Les trains qui sortent de France (vers la Suisse, l'Allemagne, l'Italie, l'Espagne, la
+  Belgique…) ne sont **pas** affichés, ni les autres trains régionaux, pour ne pas
+  surcharger la carte.
+- **Position en direct** sur le tracé réel des voies, dans toute la France (dézoomez).
+- **Clic sur un train** :
+  - heures de départ et d'arrivée, avec le retard ;
+  - **voie de départ et voie d'arrivée** dès que la SNCF les publie (en général
+    20 minutes avant le départ) ;
+  - toutes les gares desservies, avec la voie et la durée d'arrêt ;
+  - la **maquette 3D et la vue de profil** du train. Par exemple : TGV Duplex
+    (2 motrices + 8 voitures) ou deux rames attelées (4 motrices), locomotive et voitures
+    Corail, automotrice Regiolis ou Regio 2N aux couleurs de la région.
+- **Clic sur une gare** (ou sur une gare parisienne IDFM) : tableau des départs et
+  arrivées grandes lignes, avec la voie.
+- **Recherche** d'une gare (« Dijon », « Lyon Part Dieu ») ou d'un numéro de train
+  (« 6616 », « 891151 »).
+- Filtre « Grandes lignes » pour les masquer.
+
 ## D'où viennent les données ?
 
 | Donnée | Source |
 | --- | --- |
 | Horaires temps réel (retards, suppressions, quais) | API **PRIM** d'Île-de-France Mobilités, flux *Estimated Timetable* (SIRI) |
 | Lignes, couleurs, gares, tracés, temps de parcours | **GTFS** officiel IDFM (open data) → `public/data/network.json` |
+| Grandes lignes : horaires, gares desservies | **GTFS SNCF** (open data, TGV / Intercités / TER) → `data/sncf-horaires.json` |
+| Grandes lignes : retards, suppressions, **voies** | **Temps réel SNCF**, flux *SIRI Lite Estimated Timetable* (open data, sans clé), via transport.data.gouv.fr |
+| Grandes lignes : tracé des voies dans toute la France | **SNCF Réseau** : formes des lignes du Réseau Ferré National, lignes à grande vitesse, liste des gares → `public/data/france.json` |
 | Fond de carte et bâtiments 3D | OpenFreeMap / OpenStreetMap |
 
 ### Position des trains : précisions importantes
@@ -74,6 +104,30 @@ freinage.
   après sa publication. Un arrêt imprévu n'est donc visible qu'à la version suivante
   (les données ont entre 30 s et 2 min 40 d'ancienneté, ≈ 1 min 30 en moyenne).
 
+### Grandes lignes : précisions
+
+- **Position** : la SNCF ne publie pas non plus la position GPS de ses trains. Le site la
+  calcule à partir des horaires et des retards annoncés. Entre deux arrêts, le train
+  accélère, roule à vitesse de croisière puis freine. Un TGV roule environ deux fois plus
+  vite sur ligne à grande vitesse que sur ligne classique : la progression en tient compte.
+- **Itinéraire** : le trajet entre deux gares suit le tracé réel des voies du Réseau Ferré
+  National. Les TGV empruntent les lignes à grande vitesse ; les autres trains les évitent.
+  Contrôle : Paris → Lyon 427 km, Paris → Strasbourg 439 km, Paris → Bordeaux 537 km,
+  Paris-Bercy → Sens 112 km. Là où les tracés publiés ont un trou, le trajet est une ligne
+  droite (2 tronçons sur 1 466).
+- **Sens de circulation** : à gauche, comme sur tout le réseau français, et à droite en
+  Alsace-Moselle.
+- **Temps réel** : le flux SNCF est renouvelé toutes les ≈ 95 s. Le serveur le récupère
+  dès qu'une nouvelle version est disponible. Un train sans information temps réel est
+  placé d'après son horaire prévu, et sa fiche l'indique.
+- **Composition** : la composition exacte du jour (nombre de rames, de voitures) n'est
+  **pas publiée en données ouvertes**. SNCF Connect l'affiche grâce à une source interne
+  de la SNCF, non accessible. Le site montre donc le **matériel habituel** de chaque ligne
+  (TGV Duplex, Regiolis, Regio 2N, Omneo, Corail…) et l'indique clairement.
+  Seule exception, les **TGV en unité multiple** : chaque rame a son propre numéro, et
+  deux rames qui partent (ou arrivent) ensemble sont repérées par leurs horaires communs.
+  Elles sont dessinées attelées (« 2 rames ») jusqu'à la gare où elles se séparent.
+
 ### Quota de l'API PRIM
 
 La clé PRIM gratuite autorise **1000 appels par jour**. Un seul appel renvoie tout le
@@ -117,9 +171,11 @@ Visiteurs ──► Cloudflare Worker (gratuit)  ──►  Serveur temps réel 
               pages du site + cache 10 s         clé PRIM secrète, flux de 57 Mo trié
 ```
 
-- **Render** fait le travail lourd : il interroge IDFM et trie le flux de 57 Mo. L'offre gratuite
+- **Render** fait le travail lourd : il interroge IDFM et trie le flux de 57 Mo. Il
+  récupère aussi le temps réel SNCF (≈ 14 Mo toutes les 95 s, sans clé ni quota) et le
+  fusionne avec les horaires grandes lignes (`/api/gl`, ≈ 30 Ko). L'offre gratuite
   de Cloudflare ne le permet pas (10 ms de calcul maximum).
-- **Cloudflare** sert le site et relaie les données : il garde la dernière version et, toutes
+- **Cloudflare** sert le site et relaie les données (`/api/live` et `/api/gl`) : il garde la dernière version et, toutes
   les 5 s au plus, demande à Render si elle a changé. Render ne renvoie les ≈ 230 Ko que
   lorsque les données sont nouvelles, toutes les 2 min ; sinon il répond « inchangé » en
   quelques octets. Cela préserve le quota de bande passante gratuit de Render (100 Go/mois).
@@ -190,8 +246,17 @@ Contrôles effectués (décembre 2026) :
 npm run build:data
 ```
 
-Le workflow GitHub `.github/workflows/update-network.yml` le régénère chaque lundi et
-le commite s'il a changé (nouvelles gares, modifications de tracé…).
+Les grandes lignes (`public/data/france.json` : gares et tracés ; `data/sncf-horaires.json` :
+horaires, lu par le serveur) sont générées à partir des données ouvertes SNCF :
+
+```bash
+npm run build:france
+```
+
+Le workflow GitHub `.github/workflows/update-network.yml` régénère ces fichiers chaque
+jour à 5h00 (heure de Paris) et les commite s'ils ont changé (nouvelles gares, nouveaux
+horaires, trains ajoutés ou supprimés…). Le temps réel (retards, voies, suppressions) ne
+dépend pas de cette mise à jour : il est récupéré toutes les ≈ 95 s.
 
 ## Structure
 
@@ -200,16 +265,21 @@ public/            site (HTML/CSS/JS, sans étape de build)
   js/network.js    réseau statique, géométrie, recherche
   js/live.js       moteur temps réel : horaires → positions, prochains passages
   js/models.js     maquettes 3D des rames
+  js/mainline.js   grandes lignes : horaires SNCF → positions, tableaux des départs
+  js/mainline-models.js  maquettes 3D des TGV, Intercités, TER (compositions, livrées)
   js/main.js       carte MapLibre et interface
+  data/france.json gares et tracés des grandes lignes
 src/core/siri.mjs  lecture en flux et compactage du flux PRIM (Node et Workers)
+src/core/sncf.mjs  temps réel SNCF (SIRI Lite) et fusion avec les horaires
+data/              horaires grandes lignes (lus par le serveur)
 server/server.mjs  serveur temps réel Node (local ou Render)
 worker/index.mjs   Cloudflare Worker : site + relais avec cache + maintien en éveil
 render.yaml        configuration du serveur gratuit sur Render
-scripts/           génération des données du réseau (GTFS)
+scripts/           génération des données du réseau (GTFS IDFM, GTFS SNCF, RFN)
 test/              tests (npm test)
 ```
 
 ## Licences
 
 Code sous licence MIT. Données © Île-de-France Mobilités (Licence Mobilités / ODbL),
-fond de carte © OpenStreetMap, OpenFreeMap, OpenMapTiles.
+© SNCF Voyageurs et SNCF Réseau (open data, Licence Ouverte / ODbL), fond de carte © OpenStreetMap, OpenFreeMap, OpenMapTiles.

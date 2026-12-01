@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>trAIn — Métro, RER et Transilien en direct</title>
-  <meta name="description" content="Carte 3D en temps réel des métros, RER et trains Transilien d'Île-de-France, avec les prochains passages en gare.">
+  <title>trAIn — Métro, RER, Transilien et grandes lignes en direct</title>
+  <meta name="description" content="Carte 3D en temps réel des métros, RER et trains Transilien d'Île-de-France, et des TGV, OUIGO, Intercités et TER au départ de Paris, avec les prochains passages et les voies en gare.">
   <meta name="theme-color" content="#0b1f3a">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
@@ -23,7 +23,7 @@
       <label for="search" class="sr-only">Rechercher une gare, une station ou une ligne</label>
       <svg class="search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M15.5 15.5l5 5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
       <input id="search" type="search" autocomplete="off" spellcheck="false"
-             placeholder="Gare, station ou ligne (ex. Châtelet, RER B, 14)"
+             placeholder="Gare, ligne ou n° de train (ex. Châtelet, RER B, Lyon, 6616)"
              role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list">
       <ul id="search-results" role="listbox" hidden></ul>
     </div>
@@ -40,6 +40,7 @@
     <button class="chip on" data-mode="metro" aria-pressed="true"><span class="m-ico metro">M</span>Métro</button>
     <button class="chip on" data-mode="rer" aria-pressed="true"><span class="m-ico rer">RER</span>RER</button>
     <button class="chip on" data-mode="train" aria-pressed="true"><span class="m-ico train">T</span>Train</button>
+    <button class="chip on" data-mode="gl" aria-pressed="true"><span class="m-ico gl">TGV</span>Grandes lignes</button>
   </nav>
 
   <div class="tools" role="toolbar" aria-label="Affichage">

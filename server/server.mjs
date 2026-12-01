@@ -17,6 +17,9 @@
  *   dans la limite du quota de 1000 appels/jour (uniquement quand quelqu'un
  *   regarde le site, pour économiser le quota)
  * - expose /api/live (données compactes, partagées par tous les visiteurs)
+ * - grandes lignes SNCF au départ / à l'arrivée de Paris : horaires théoriques
+ *   (data/sncf-horaires.json) + temps réel SNCF (données ouvertes, sans clé),
+ *   exposés sur /api/gl
  */
 import http from 'node:http';
 import fs from 'node:fs';
@@ -24,6 +27,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { fetchLive, nextFetchDelay, FEED_PERIOD_S, PUBLISH_LAG_S } from '../src/core/siri.mjs';
+import { fetchSncf, prepareTimetable, buildPayload } from '../src/core/sncf.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -88,9 +92,62 @@ async function refresh() {
   return fetching;
 }
 
+// ---------------------------------------------------------------- grandes lignes SNCF
+// Le flux temps réel SNCF (≈ 14 Mo, sans clé ni quota) est renouvelé toutes les
+// ≈ 95 s : on l'appelle juste après chaque nouvelle version.
+const SNCF_PERIOD_S = 95;
+let timetable = null;
+try {
+  timetable = prepareTimetable(JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'sncf-horaires.json'), 'utf8')));
+  console.log(`Grandes lignes : ${timetable.trips.length} trains (horaires du ${timetable.raw.generated})`);
+} catch (e) {
+  console.error('⚠  Horaires grandes lignes absents (npm run build:france) :', e.message);
+}
+const glState = { rt: null, data: null, lastFetch: 0, fetching: null, error: null, nextAt: 0, same: 0, errors: 0, calls: 0 };
+
+function rebuildGl() {
+  if (!timetable) return;
+  const p = buildPayload(timetable, glState.rt, Date.now() / 1000);
+  const json = JSON.stringify(p);
+  glState.data = { json, gz: zlib.gzipSync(json), t: p.t, src: p.src };
+}
+
+async function refreshGl() {
+  if (glState.fetching) return glState.fetching;
+  glState.fetching = (async () => {
+    try {
+      const rt = await fetchSncf();
+      glState.calls++;
+      glState.lastFetch = Date.now();
+      glState.error = null;
+      glState.errors = 0;
+      if (glState.rt && rt.src === glState.rt.src) glState.same++;
+      else { glState.same = 0; glState.rt = rt; console.log(new Date().toISOString(), 'SNCF OK', `âge ${Math.round(Date.now() / 1000 - rt.src)} s`, `${rt.journeys.length} trains Paris`); }
+    } catch (e) {
+      glState.errors++;
+      glState.error = String(e.message || e);
+      console.error(new Date().toISOString(), 'SNCF erreur', glState.error);
+    } finally {
+      try { rebuildGl(); } catch (e) { glState.error = 'fusion : ' + e.message; console.error(e); }
+      glState.fetching = null;
+      const now = Date.now() / 1000;
+      let next;
+      if (glState.errors) next = Math.min(300, 15 * 2 ** (glState.errors - 1));
+      else if (glState.same) next = glState.same <= 6 ? 8 : 45;
+      else next = Math.max(5, (glState.rt?.src ?? now) + SNCF_PERIOD_S + 3 - now);
+      glState.nextAt = Date.now() + next * 1000;
+    }
+  })();
+  return glState.fetching;
+}
+
 // Vérification chaque seconde : appel à l'heure prévue, si quelqu'un regarde le site
 setInterval(() => {
-  if (Date.now() - lastClient < IDLE_MS && Date.now() >= sched.nextAt) refresh();
+  if (Date.now() - lastClient >= IDLE_MS) return;
+  if (Date.now() >= sched.nextAt) refresh();
+  if (timetable && Date.now() >= glState.nextAt) refreshGl();
+  // la fenêtre de trains avance même sans nouvelle donnée temps réel
+  else if (glState.data && Date.now() / 1000 - glState.data.t > 60) rebuildGl();
 }, 1000);
 
 const TYPES = {
@@ -113,7 +170,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
     return res.end('ok');
   }
-  if ((url.pathname === '/api/live' || url.pathname === '/api/status') && ACCESS_TOKEN && req.headers['x-access-token'] !== ACCESS_TOKEN) {
+  if ((url.pathname === '/api/live' || url.pathname === '/api/gl' || url.pathname === '/api/status') && ACCESS_TOKEN && req.headers['x-access-token'] !== ACCESS_TOKEN) {
     res.writeHead(403, { 'content-type': 'application/json' });
     const got = req.headers['x-access-token'];
     return res.end(JSON.stringify({ error: got ? 'Accès refusé : ACCESS_TOKEN différent de celui du serveur' : 'Accès refusé : ACCESS_TOKEN absent (à ajouter en Secret dans le Worker Cloudflare)' }));
@@ -142,12 +199,37 @@ const server = http.createServer(async (req, res) => {
     traffic.bytes += live.json.length;
     res.writeHead(200, headers); return res.end(live.json);
   }
+  if (url.pathname === '/api/gl') {
+    lastClient = Date.now();
+    if (!timetable) return send(res, req, 503, JSON.stringify({ error: 'Horaires grandes lignes absents sur le serveur' }), 'application/json');
+    if (!glState.data || (Date.now() / 1000 - glState.data.t > 300)) {
+      // premier visiteur : temps réel SNCF (10 s maximum), sinon horaires théoriques
+      if (!glState.rt) await Promise.race([refreshGl(), new Promise((r) => setTimeout(r, 10000))]);
+      if (!glState.data || Date.now() / 1000 - glState.data.t > 60) rebuildGl();
+    }
+    const d = glState.data;
+    const etag = `"gl${d.t}"`;
+    const headers = { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-server-time': String(Date.now()), etag };
+    if (req.headers['if-none-match'] === etag) { traffic.notModified++; res.writeHead(304, headers); return res.end(); }
+    traffic.full++;
+    if (/\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+      traffic.bytes += d.gz.length;
+      res.writeHead(200, { ...headers, 'content-encoding': 'gzip' }); return res.end(d.gz);
+    }
+    traffic.bytes += d.json.length;
+    res.writeHead(200, headers); return res.end(d.json);
+  }
   if (url.pathname === '/api/status') {
     return send(res, req, 200, JSON.stringify({
       ok: true, lastFetch: lastFetch ? new Date(lastFetch).toISOString() : null, lastError,
       age: live ? Math.round(Date.now() / 1000 - live.src) : null,
       nextFetchIn: Math.max(0, Math.round((sched.nextAt - Date.now()) / 1000)),
       quota: sched.remaining, calls: sched.calls,
+      sncf: {
+        timetable: timetable ? timetable.raw.generated : null, lastFetch: glState.lastFetch ? new Date(glState.lastFetch).toISOString() : null,
+        lastError: glState.error, age: glState.rt ? Math.round(Date.now() / 1000 - glState.rt.src) : null, calls: glState.calls,
+        trains: glState.data ? JSON.parse(glState.data.json).stats : null,
+      },
       traffic: { ...traffic, megabytes: Math.round(traffic.bytes / 1e5) / 10 },
     }), 'application/json');
   }
