@@ -231,8 +231,7 @@ function addNetworkLayers() {
   if (gl) addMainlineIcons();
   if (gl) addGlRouteLayers();
   map.addSource('vehicles', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-  // Zone de présence probable (au sol, en mètres réels) quand la position est incertaine,
-  // pour le train sélectionné seulement (sinon ces zones recouvrent toute la carte)
+  // Zone où se trouve à coup sûr le train sélectionné (au sol, en mètres réels)
   const mpp = (z) => (40075016.686 * Math.cos((48.86 * Math.PI) / 180)) / (512 * Math.pow(2, z));
   map.addLayer({
     id: 'veh-unc', type: 'circle', source: 'vehicles', filter: ['all', ['>', ['get', 'um'], 0], ['==', ['get', 'halo'], 'sel']],
@@ -331,12 +330,23 @@ function applyFilters() {
 }
 
 // ------------------------------------------------------------------ trains
-const SPEED = { metro: 9, rer: 14, train: 16 }; // vitesse moyenne (m/s) pour convertir la précision
 const UNC_SHOW = 45; // au-delà (s), la zone de présence probable est dessinée
-/** Rayon (m) de la zone où se trouve probablement le train, 0 si la position est sûre. */
-function uncMeters(s, line) {
-  if (!s.unc || s.unc < UNC_SHOW) return 0;
-  return Math.min(1500, Math.round(s.unc * SPEED[line.mode]));
+/**
+ * Zone où se trouve à coup sûr le train sélectionné (cercle de la couleur de la ligne).
+ * L'erreur estimée de la position (s.unc, en secondes de trajet : précision des heures
+ * annoncées, âge de l'information, arrêt imprévu) est doublée pour couvrir les cas
+ * défavorables, convertie en mètres à la vitesse du train, puis bornée : jamais un
+ * point (le quai, la longueur d'un train), jamais un cercle si grand qu'il ne dit
+ * plus rien (plafond par type de train).
+ */
+const fmtDist = (m) => (m < 1000 ? m + ' m' : (m / 1000).toFixed(1).replace('.', ',') + ' km');
+const UNC_LIMITS = { metro: [40, 450], rer: [70, 900], train: [70, 900], gl: [120, 1500], hs: [150, 2500] };
+const UNC_SPEED = { metro: 11, rer: 17, train: 19, gl: 30, hs: 60 }; // m/s, vitesse moyenne entre deux gares
+function certainRadius(s, kind) {
+  const [min, max] = UNC_LIMITS[kind];
+  const atPlatform = s.kind === 'station' && !s.stopped && !s.held;
+  const r = (atPlatform ? 0.5 : 1) * 2 * (s.unc || 0) * UNC_SPEED[kind] + min;
+  return Math.round(Math.max(min, Math.min(max, r)));
 }
 
 /**
@@ -393,7 +403,7 @@ function updateVehicles(force = false) {
       properties: {
         ...props, icon: (isSel ? 'vehsel-' : 'veh-') + j.line, tag: (isSel ? 'tagsel-' : 'tag-') + j.line,
         bearing: s.bearing, moving: s.kind === 'moving' && !s.stopped, halo, color: line.color,
-        um: uncMeters(s, line),
+        um: isSel ? certainRadius(s, line.mode) : 0,
         rank: isSel ? 100 : MODE_RANK[line.mode], label: '→ ' + j.dest,
       },
       geometry: { type: 'Point', coordinates: s.view },
@@ -419,7 +429,7 @@ function updateVehicles(force = false) {
         properties: {
           ...props, icon: (isSel ? 'glsel-' : 'gl-') + k, tag: (isSel ? 'gltagsel-' : 'gltag-') + k,
           bearing: s.bearing, moving: s.kind === 'moving', halo: isSel ? 'sel' : s.delay >= 300 ? 'delay' : '', color: tr.color,
-          um: 0, rank: isSel ? 100 : 3, label: '→ ' + gl.name(tr.dest),
+          um: isSel ? certainRadius(s, tr.hs ? 'hs' : 'gl') : 0, rank: isSel ? 100 : 3, label: '→ ' + gl.name(tr.dest),
         },
         geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
       });
@@ -684,8 +694,8 @@ function renderVehicle(id, now) {
     else if (s.stopped) where = `<span class="tag bad">À l'arrêt / ralenti</span>`;
     else if (s.kind === 'station') where = `À quai à <b>${esc(net.stations[s.st].name)}</b>`;
     else where = `Entre <b>${esc(net.stations[s.from].name)}</b> et <b>${esc(net.stations[s.to].name)}</b>`;
-    const m = Math.max(10, Math.round((s.unc * SPEED[line.mode]) / 10) * 10);
-    where += `<div class="precision ${s.unc >= UNC_SHOW ? 'low' : ''}">${s.signal ? '📡 Signal réel reçu · ' : ''}Position estimée à ± ${m < 1000 ? m + ' m' : (m / 1000).toFixed(1) + ' km'}${s.unc >= UNC_SHOW ? ' (incertaine)' : ''} · info IDFM il y a ${s.age < 90 ? s.age + ' s' : Math.round(s.age / 60) + ' min'}</div>`;
+    const m = certainRadius(s, line.mode);
+    where += `<div class="precision ${s.unc >= UNC_SHOW ? 'low' : ''}">${s.signal ? '📡 Signal réel reçu · ' : ''}Dans le cercle de ${fmtDist(m)} de rayon${s.unc >= UNC_SHOW ? ' (position incertaine)' : ''} · info IDFM il y a ${s.age < 90 ? s.age + ' s' : Math.round(s.age / 60) + ' min'}</div>`;
   }
   const delay = live.delay(j, now);
   const stops = live.stops(j);
@@ -984,7 +994,8 @@ function renderGlTrain(id, now) {
   else if (s) {
     if (s.kind === 'station') where = s.origin ? `À quai à <b>${esc(gl.name(s.st))}</b>, départ à ${fmt(first.D)}` : s.terminus ? `Arrivé à <b>${esc(gl.name(s.st))}</b>` : `En gare de <b>${esc(gl.name(s.st))}</b>`;
     else where = `Entre <b>${esc(gl.name(s.from))}</b> et <b>${esc(gl.name(s.to))}</b>`;
-    where += `<div class="precision ${s.theoretical ? 'low' : ''}">${s.theoretical ? 'Pas d\'information temps réel : position d\'après l\'horaire prévu' : `Position estimée d'après le temps réel SNCF · info il y a ${ageTxt(s.age)}`}</div>`;
+    const m = certainRadius(s, tr.hs ? 'hs' : 'gl');
+    where += `<div class="precision ${s.theoretical ? 'low' : ''}">${s.theoretical ? 'Pas d\'information temps réel : position d\'après l\'horaire prévu' : `Position d'après le temps réel SNCF · info il y a ${ageTxt(s.age)}`} · dans le cercle de ${fmtDist(m)} de rayon</div>`;
   } else if (now < first.D) where = `Pas encore en circulation : à quai à <b>${esc(gl.name(first.st))}</b> environ 20 min avant son départ (${fmt(first.D)})`;
   else where = 'Parcours terminé';
   const delay = s ? s.delay : now < first.D ? tr.depDelay : tr.arrDelay;

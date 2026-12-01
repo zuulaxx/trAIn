@@ -54,7 +54,7 @@ uniform float uAlpha;
 varying vec3 vColor; varying float vT; varying float vZ;
 void main() {
   // plus marqué près de la voie, presque transparent au sol
-  gl_FragColor = vec4(vColor, uAlpha * (0.25 + 0.75 * vT));
+  gl_FragColor = vec4(vColor, uAlpha * (0.06 + 0.94 * vT * vT));
 }`;
 
 export class TrackDepth {
@@ -75,7 +75,7 @@ export class TrackDepth {
     this.matRail = new THREE.ShaderMaterial({ ...common, fragmentShader: FRAG_RAIL,
       uniforms: { ...this.uniforms, uTint: { value: new THREE.Color('#ffffff') }, uTintAmt: { value: 0 }, uAlpha: { value: 1 } } });
     this.matCurtain = new THREE.ShaderMaterial({ ...common, fragmentShader: FRAG_CURTAIN, transparent: true, depthWrite: false,
-      uniforms: { ...this.uniforms, uAlpha: { value: 0.3 } } });
+      uniforms: { ...this.uniforms, uAlpha: { value: 0.16 } } });
     // les uniformes partagés (uK, uZ) sont les mêmes objets dans les trois matériaux
     for (const m of [this.matCasing, this.matRail, this.matCurtain]) { m.uniforms.uK = this.uniforms.uK; m.uniforms.uZ = this.uniforms.uZ; }
     this.byLine = new Map();
