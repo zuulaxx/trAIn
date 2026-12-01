@@ -138,7 +138,11 @@ const GL_LAYERS = ['gl-rails', 'gl-rails-casing', 'gl-stations-lo', 'gl-stations
 const glKind = (tr) => (tr.cat === 'ter' ? 'ter-' + tr.brand : tr.cat);
 const glShort = (tr) => (tr.cat === 'ter' ? 'TER' : CATS[tr.cat].short);
 const glBadge = (tr, cls = '') => glBadgeHTML(glShort(tr), tr.color, cls);
-const glTitle = (tr) => (tr.cat === 'ter' ? `TER ${BRANDS[tr.brand]?.label || ''}` : CATS[tr.cat].label) + ' ' + tr.num;
+const glTitle = (tr) => {
+  const brand = BRANDS[tr.brand]?.label || '';
+  // « TER Hauts-de-France » porte déjà « TER » : pas de « TER TER »
+  return (tr.cat === 'ter' ? (brand.startsWith('TER') ? brand : `TER ${brand}`.trim()) : CATS[tr.cat].label) + ' ' + tr.num;
+};
 
 /** Découpe un tracé en portions au sol / hors sol (|altitude| ≥ 1,5 m). */
 function splitByDepth(pts, z) {
