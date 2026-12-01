@@ -5,6 +5,8 @@
 
 const R = 6371008.8;
 const rad = (d) => (d * Math.PI) / 180;
+const M_DEG = (R * Math.PI) / 180; // mètres par degré de latitude
+const Z_CELL = 0.002; // maille de l'index des altitudes (≈ 150-220 m)
 
 export function distance(a, b) {
   const dLat = rad(b[1] - a[1]);
@@ -177,6 +179,59 @@ export class Network {
       return [...this.data.ref[line], ...(this.data.extra?.[line] || [])].map((x) => (typeof x === 'number' ? this.shape(x).pts : decodePolyline(x)));
     }
     return this.lineGeometriesFromPatterns(line);
+  }
+
+  /** Altitude (m, par rapport au sol) de chaque sommet d'un tracé, ou null s'il reste au sol. */
+  shapeZ(idx) {
+    const e = this.data.elev?.[idx];
+    return e ? e.map((v) => v / 2) : null;
+  }
+
+  /** Tracés dessinés d'une ligne avec l'altitude de chaque sommet (z = null : au sol). */
+  lineGeometries3(line) {
+    const ref = this.data.ref?.[line];
+    if (!ref) return this.lineGeometriesFromPatterns(line).map((pts) => ({ pts, z: null }));
+    return [
+      ...ref.map((x) => (typeof x === 'number' ? { pts: this.shape(x).pts, z: this.shapeZ(x) } : { pts: decodePolyline(x), z: null })),
+      ...(this.data.extra?.[line] || []).map((x) => ({ pts: decodePolyline(x), z: null })),
+    ];
+  }
+
+  /**
+   * Altitude de la voie d'une ligne en un point (m ; < 0 sous terre), d'après le tracé
+   * le plus proche (≤ 30 m). Les rames y sont posées, en souterrain comme sur viaduc.
+   */
+  elevAt(line, lon, lat) {
+    this._zIdx ||= new Map();
+    let g = this._zIdx.get(line);
+    if (!g) {
+      g = new Map();
+      for (const { pts, z } of this.lineGeometries3(line)) {
+        for (let i = 0; i < pts.length - 1; i++) {
+          const a = pts[i], b = pts[i + 1], za = z ? z[i] : 0, zb = z ? z[i + 1] : 0;
+          const x0 = Math.floor(Math.min(a[0], b[0]) / Z_CELL), x1 = Math.floor(Math.max(a[0], b[0]) / Z_CELL);
+          const y0 = Math.floor(Math.min(a[1], b[1]) / Z_CELL), y1 = Math.floor(Math.max(a[1], b[1]) / Z_CELL);
+          for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+            const k = x * 100000 + y;
+            if (!g.has(k)) g.set(k, []);
+            g.get(k).push([a, b, za, zb]);
+          }
+        }
+      }
+      this._zIdx.set(line, g);
+    }
+    const cx = Math.floor(lon / Z_CELL), cy = Math.floor(lat / Z_CELL), kx = Math.cos(rad(lat));
+    let best = 30 * 30, z = 0;
+    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) {
+      for (const [a, b, za, zb] of g.get(x * 100000 + y) || []) {
+        const ax = (a[0] - lon) * kx * M_DEG, ay = (a[1] - lat) * M_DEG, bx = (b[0] - lon) * kx * M_DEG, by = (b[1] - lat) * M_DEG;
+        const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+        const t = L ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L)) : 0;
+        const px = ax + dx * t, py = ay + dy * t, d = px * px + py * py;
+        if (d < best) { best = d; z = za + (zb - za) * t; }
+      }
+    }
+    return z;
   }
 
   lineGeometriesFromPatterns(line) {

@@ -80,6 +80,26 @@ function segIndex(lines) {
   };
 }
 
+/** Même index, mais seules comptent les voies orientées comme le tracé (± 30°). */
+function segIndexDir(lines) {
+  const C = 0.002, g = new Map();
+  for (const cs of lines) for (let i = 0; i < cs.length - 1; i++) {
+    const a = cs[i], b = cs[i + 1], brg = Math.atan2(b[1] - a[1], (b[0] - a[0]) * Math.cos(rad(a[1])));
+    for (let x = Math.floor(Math.min(a[0], b[0]) / C); x <= Math.floor(Math.max(a[0], b[0]) / C); x++) for (let y = Math.floor(Math.min(a[1], b[1]) / C); y <= Math.floor(Math.max(a[1], b[1]) / C); y++) {
+      const k = x + ':' + y; if (!g.has(k)) g.set(k, []); g.get(k).push([a, b, brg]);
+    }
+  }
+  return (p, brg) => {
+    let best = Infinity; const cx = Math.floor(p[0] / C), cy = Math.floor(p[1] / C);
+    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const [a, b, sb] of g.get(x + ':' + y) || []) {
+      let da = Math.abs(sb - brg) % Math.PI; if (da > Math.PI / 2) da = Math.PI - da;
+      if (da > 0.52) continue;
+      const d = segDist(p, a, b); if (d < best) best = d;
+    }
+    return best;
+  };
+}
+
 /** Graphe des voies (sommets = nœuds OSM, partagés entre voies qui se raccordent). */
 function graph(ways) {
   const key = (p) => p[0].toFixed(7) + ',' + p[1].toFixed(7);
@@ -163,6 +183,7 @@ function main() {
     console.warn('⚠  OpenStreetMap injoignable : tracés IDFM conservés');
   }
   unifyLegs(data, ctx);
+  if (ways) elevation(data, ways);
   fs.writeFileSync(OUT, JSON.stringify(data));
 }
 
@@ -189,7 +210,7 @@ function unifyLegs(data, ctx) {
   const shapes = [], index = new Map();
   const addShape = (pts) => { const enc = encodePolyline(simplify(pts, 1.5)); if (!index.has(enc)) { index.set(enc, shapes.length); shapes.push(enc); } return index.get(enc); };
   const ref = {};
-  let chosenOsm = 0;
+  const chosen = new Map(); // ligne|a|b -> { line, a, b, pts, list }
   for (const [key, list] of groups) {
     const line = key.split('|')[0];
     // tracé de référence : le plus proche des voies réelles, sinon celui de la mission la plus fréquente
@@ -206,11 +227,15 @@ function unifyLegs(data, ctx) {
       }
       if (!best || score < best.score) best = { c, score };
     }
-    if (ctx) chosenOsm++;
-    const base = best.c;
-    const idx = addShape(base.pts);
-    for (const c of list) (data.patterns[c.pi].fix ||= {})[c.k] = c.a === base.a ? idx : -idx - 1;
-    (ref[line] ||= []).push(idx);
+    const [, x, y] = key.split('|');
+    chosen.set(key, { line, a: best.c.a, b: best.c.a === x ? y : x, pts: best.c.pts, list });
+  }
+  if (ctx) snapStations(chosen, ctx, data.stations);
+  cleanJunctions(chosen);
+  for (const g of chosen.values()) {
+    const idx = addShape(g.pts);
+    for (const c of g.list) (data.patterns[c.pi].fix ||= {})[c.k] = c.a === g.a ? idx : -idx - 1;
+    (ref[g.line] ||= []).push(idx);
   }
   // tous les tronçons ont désormais leur tracé : les tracés GTFS d'origine ne servent plus
   data.shapes = shapes;
@@ -218,6 +243,272 @@ function unifyLegs(data, ctx) {
   data.ref = ref;
   data.extra = {};
   console.log(`Tracé unique par tronçon : ${groups.size} tronçons (dessin = trajets des trains, voies de service retirées)`);
+}
+
+/** Points tous les `step` m sur les `maxLen` premiers mètres d'une polyligne (avec leur segment). */
+function endRegion(pts, maxLen, step) {
+  const out = [{ p: pts[0], seg: 0, brg: pts.length > 1 ? Math.atan2(pts[1][1] - pts[0][1], (pts[1][0] - pts[0][0]) * Math.cos(rad(pts[0][1]))) : 0 }];
+  let done = 0;
+  for (let i = 0; i < pts.length - 1 && done < maxLen; i++) {
+    const d = dist(pts[i], pts[i + 1]);
+    for (let t = step; t <= d && done + t <= maxLen; t += step) {
+      const f = t / d;
+      out.push({ p: [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * f, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * f], seg: i, brg: Math.atan2(pts[i + 1][1] - pts[i][1], (pts[i + 1][0] - pts[i][0]) * Math.cos(rad(pts[i][1]))) });
+    }
+    done += d;
+  }
+  return out;
+}
+
+/**
+ * Raccord des tronçons sur la voie réelle, en gare. Le point officiel d'une gare est
+ * souvent à 20-50 m de la voie (centre de la station, accès) : les tronçons recalés
+ * sur OSM y retournaient, ce qui dessinait un « éperon » vers ce point et faisait
+ * pivoter les rames à quai (RER B à Saint-Michel, lignes 8 et 9 à République…).
+ * Tous les tronçons d'une ligne qui touchent une gare finissent désormais au même
+ * point, sur la voie, au plus près du point officiel.
+ */
+function snapStations(chosen, ctx, stations) {
+  const byStation = new Map(); // ligne|gare -> extrémités de tronçons
+  for (const g of chosen.values()) {
+    if (g.a === g.b) continue;
+    for (const [st, atStart] of [[g.a, true], [g.b, false]]) {
+      const k = g.line + '|' + st;
+      if (!byStation.has(k)) byStation.set(k, []);
+      byStation.get(k).push({ g, atStart });
+    }
+  }
+  let snapped = 0, moved = 0;
+  for (const [k, ends] of byStation) {
+    // voie de la ligne orientée comme le tracé : un éperon vers la gare qui croise en biais
+    // la voie d'une autre ligne (RER C sous le RER B à Saint-Michel) n'est pas « sur la voie »
+    const { dir } = ctx(k.split('|')[0]);
+    const oriented = ends.map(({ g, atStart }) => (atStart ? g.pts : [...g.pts].reverse()));
+    const regions = oriented.map((pts) => endRegion(pts, 250, 2));
+    // repère : le point officiel de la gare (le quai est sur la voie, au plus près), sauf
+    // s'il est loin des tronçons (grandes gares) ; sinon le milieu de leurs extrémités
+    const mid = [0, 1].map((c) => regions.reduce((s, r) => s + r[0].p[c], 0) / regions.length);
+    const sp = stations[k.split('|')[1]];
+    const stPt = sp ? [sp.lon, sp.lat] : null;
+    const P = stPt && regions.some((r) => r.some((x) => dist(x.p, stPt) < 120)) ? stPt : mid;
+    // point de raccord : sur la voie (à quelques mètres d'une voie OSM de la ligne :
+    // les tracés non recalés en restent parfois à 5-8 m), le plus près de la gare
+    const off = regions.map((r) => r.map((x) => dir(x.p, x.brg)));
+    const thr = Math.min(8, Math.max(3.5, Math.min(...off.flat()) + 3));
+    // point du tronçon le plus proche du raccord ; si le tronçon repasse par là (aller-retour
+    // vers le point de la gare), on coupe au dernier passage pour supprimer la boucle
+    const cutsFor = (J) => regions.map((r) => {
+      let bi = 0, bd = Infinity; r.forEach((x, i) => { const d = dist(x.p, J); if (d < bd) { bd = d; bi = i; } });
+      for (let i = r.length - 1; i > bi; i--) if (dist(r[i].p, J) <= bd + 4) { bi = i; break; }
+      return { x: r[bi], bd };
+    });
+    const cands = [];
+    regions.forEach((r, i) => r.forEach((x, k) => { if (off[i][k] <= thr) { const d = dist(x.p, P); if (d <= 150) cands.push({ p: x.p, d }); } }));
+    cands.sort((a, b) => a.d - b.d);
+    let J = null, cuts = null;
+    if (cands.length) {
+      const c0 = cutsFor(cands[0].p);
+      if (Math.max(...c0.map((c) => c.bd)) <= 12) { J = cands[0].p; cuts = c0; }
+      else {
+        // les tronçons n'arrivent pas sur la même voie (quai différent, tracé décalé) :
+        // point de la voie le plus proche de tous, chaque tronçon y est raccordé (≤ 40 m)
+        let bestCost = Infinity;
+        for (let i = 0; i < cands.length; i += 2) {
+          const cs = cutsFor(cands[i].p), m = Math.max(...cs.map((c) => c.bd)), cost = m + cands[i].d * 0.05;
+          if (m <= 40 && cost < bestCost) { bestCost = cost; J = cands[i].p; cuts = cs; }
+        }
+      }
+    }
+    if (!J) {
+      // aucun point sur la voie : les tronçons se rejoignent au milieu de leurs extrémités
+      const spread = Math.max(...regions.map((r) => dist(r[0].p, mid)));
+      if (ends.length < 2 || spread < 0.5 || spread > 20) continue;
+      J = mid; cuts = regions.map((r) => ({ x: r[0], bd: dist(r[0].p, mid) }));
+    }
+    ends.forEach(({ g, atStart }, i) => {
+      const pts = [J, ...oriented[i].slice(cuts[i].x.seg + 1)];
+      if (dist(oriented[i][0], J) > 3) moved++;
+      g.pts = atStart ? pts : pts.reverse();
+    });
+    snapped++;
+  }
+  console.log(`Raccord en gare : ${snapped} arrêts sur la voie réelle (${moved} extrémités de tronçon déplacées)`);
+}
+
+/**
+ * Entre deux gares, un train ne fait jamais demi-tour : un sommet où le tracé repart
+ * en arrière (> 150°) est un reste d'aller-retour vers le point d'une gare, supprimé.
+ * En gare, un bout de tracé commun à tous les tronçons qui y arrivent (éperon partagé,
+ * ligne 1 à l'Étoile) est retiré : les tronçons se rejoignent là où ils divergent.
+ */
+function removeSpikes(pts) {
+  let out = pts, changed = true;
+  const ang = (a, b, c) => {
+    const k = Math.cos(rad(b[1]));
+    const ux = (b[0] - a[0]) * k, uy = b[1] - a[1], vx = (c[0] - b[0]) * k, vy = c[1] - b[1];
+    const n = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+    return n ? Math.acos(Math.max(-1, Math.min(1, (ux * vx + uy * vy) / n))) : 0;
+  };
+  while (changed && out.length > 2) {
+    changed = false;
+    for (let i = 1; i < out.length - 1 && !changed; i++) {
+      // sommets voisins à au moins 10 m (un crochet de quelques mètres masque le demi-tour)
+      let a = i - 1; while (a > 0 && dist(out[a], out[i]) < 10) a--;
+      let b = i + 1; while (b < out.length - 1 && dist(out[b], out[i]) < 10) b++;
+      if (ang(out[a], out[i], out[b]) > 2.6) { out = [...out.slice(0, a + 1), ...out.slice(b)]; changed = true; }
+    }
+  }
+  return out;
+}
+
+function cleanJunctions(chosen) {
+  let spikes = 0, shared = 0;
+  for (const g of chosen.values()) { const n = g.pts.length; g.pts = removeSpikes(g.pts); spikes += n - g.pts.length; }
+  const byStation = new Map();
+  for (const g of chosen.values()) {
+    if (g.a === g.b) continue;
+    for (const [st, atStart] of [[g.a, true], [g.b, false]]) {
+      const k = g.line + '|' + st;
+      if (!byStation.has(k)) byStation.set(k, []);
+      byStation.get(k).push({ g, atStart });
+    }
+  }
+  for (const ends of byStation.values()) {
+    if (ends.length < 2) continue;
+    for (let guard = 0; guard < 20; guard++) {
+      const or = ends.map(({ g, atStart }) => (atStart ? g.pts : [...g.pts].reverse()));
+      if (or.some((p) => p.length < 3)) break;
+      const s0 = or[0][1];
+      if (!or.every((p) => dist(p[0], or[0][0]) < 1 && dist(p[1], s0) < 3)) break;
+      ends.forEach(({ g, atStart }, i) => { const p = or[i].slice(1); p[0] = s0; g.pts = atStart ? p : p.reverse(); });
+      shared++;
+    }
+  }
+  console.log(`Nettoyage : ${spikes} allers-retours supprimés, ${shared} éperons communs retirés en gare`);
+}
+
+// ---------------------------------------------------------------- altitude des voies
+/**
+ * Altitude (m, par rapport au sol) d'une voie OSM : tunnel → sous terre, d'autant plus
+ * bas que son niveau (layer / level) est bas ; viaduc → au-dessus du sol. OSM ne donne
+ * pas la profondeur exacte mais l'ordre des niveaux, qui suffit à faire passer chaque
+ * ligne au-dessus ou au-dessous des autres comme en réalité.
+ */
+const PER_LEVEL = 7; // m entre deux niveaux souterrains
+function wayElevation(t, len) {
+  const num = (v) => { const n = parseFloat(String(v ?? '').split(';')[0]); return Number.isFinite(n) ? n : null; };
+  const layer = num(t.layer), level = num(t.level);
+  const tunnel = (t.tunnel && t.tunnel !== 'no') || t.location === 'underground';
+  if (tunnel || (layer ?? 0) < 0) {
+    if (tunnel && len < 50 && (layer ?? -1) >= -1) return 0; // simple passage sous une route
+    const lv = Math.min(layer ?? -1, level != null && level < 0 ? level : 0, -1);
+    return Math.max(-8, lv) * PER_LEVEL;
+  }
+  const bridge = t.bridge && t.bridge !== 'no';
+  if ((bridge || (layer ?? 0) > 0) && len >= 80) return Math.min(3, Math.max(1, layer ?? 1)) * 6; // viaduc (pas un simple pont)
+  return 0;
+}
+
+/** Simplification d'une polyligne 3D (écart horizontal ≤ tolH, vertical ≤ tolZ). */
+function simplify3(pts, z, tolH, tolZ) {
+  const n = pts.length;
+  if (n < 3) return [...pts.keys()];
+  const keep = new Uint8Array(n); keep[0] = keep[n - 1] = 1;
+  const cum = [0]; for (let i = 1; i < n; i++) cum.push(cum[i - 1] + dist(pts[i - 1], pts[i]));
+  const st = [[0, n - 1]];
+  while (st.length) {
+    const [a, b] = st.pop(); let md = 0, mi = -1;
+    for (let i = a + 1; i < b; i++) {
+      const f = cum[b] > cum[a] ? (cum[i] - cum[a]) / (cum[b] - cum[a]) : 0;
+      const e = Math.max(segDist(pts[i], pts[a], pts[b]) / tolH, Math.abs(z[i] - (z[a] + (z[b] - z[a]) * f)) / tolZ);
+      if (e > md) { md = e; mi = i; }
+    }
+    if (md > 1 && mi > 0) { keep[mi] = 1; st.push([a, mi], [mi, b]); }
+  }
+  return [...keep.keys()].filter((i) => keep[i]);
+}
+
+/**
+ * Profil d'altitude de chaque tracé : chaque point (tous les 10 m) prend l'altitude de
+ * la voie OSM la plus proche qui va dans la même direction (au croisement de deux
+ * lignes, on ne confond pas la voie du dessus avec celle du dessous), puis le profil
+ * est lissé (entrées de tunnel en pente douce). Résultat : data.elev[indice du tracé] =
+ * altitude (en demi-mètres) de chaque point du tracé ; absent si le tracé reste au sol.
+ */
+function elevation(data, ways) {
+  const net = new Network(data);
+  const lineOf = new Map();
+  for (const [line, idxs] of Object.entries(data.ref || {})) for (const i of idxs) if (typeof i === 'number' && !lineOf.has(i)) lineOf.set(i, line);
+  const C = 0.002;
+  const index = (list) => {
+    const g = new Map();
+    for (const w of list) {
+      const pts = w.geometry.map((n) => [n.lon, n.lat]);
+      let len = 0; for (let i = 1; i < pts.length; i++) len += dist(pts[i - 1], pts[i]);
+      const z = wayElevation(w.tags, len);
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i], b = pts[i + 1], brg = Math.atan2(b[1] - a[1], (b[0] - a[0]) * Math.cos(rad(a[1])));
+        for (let x = Math.floor(Math.min(a[0], b[0]) / C); x <= Math.floor(Math.max(a[0], b[0]) / C); x++) for (let y = Math.floor(Math.min(a[1], b[1]) / C); y <= Math.floor(Math.max(a[1], b[1]) / C); y++) {
+          const k = x + ':' + y; if (!g.has(k)) g.set(k, []); g.get(k).push({ a, b, z, brg });
+        }
+      }
+    }
+    return (p, brg) => {
+      let best = null; const cx = Math.floor(p[0] / C), cy = Math.floor(p[1] / C);
+      for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const s of g.get(x + ':' + y) || []) {
+        let da = Math.abs(s.brg - brg) % Math.PI; if (da > Math.PI / 2) da = Math.PI - da;
+        if (da > 0.6) continue; // ≈ 35°
+        const d = segDist(p, s.a, s.b);
+        if (d <= 12 && (!best || d < best.d)) best = { d, z: s.z };
+      }
+      return best ? best.z : null;
+    };
+  };
+  const main = ways.filter((w) => !/^(yard|siding|spur)$/.test(w.tags.service || ''));
+  const railIdx = index(main.filter((w) => w.tags.railway !== 'subway'));
+  const subwayAll = main.filter((w) => w.tags.railway === 'subway');
+  const subIdx = index(subwayAll);
+  const metroIdx = new Map();
+  const finder = (line) => {
+    const L = net.lines[line];
+    if (!L || L.mode !== 'metro') return railIdx;
+    if (!metroIdx.has(line)) {
+      const name = String(L.name).toLowerCase();
+      const ws = subwayAll.filter((w) => String(w.tags.ref || '').toLowerCase().replace(/^m/, '').split(/[;,]/).includes(name));
+      const own = ws.length >= 3 ? index(ws) : null;
+      metroIdx.set(line, own ? (p, b) => own(p, b) ?? subIdx(p, b) : subIdx);
+    }
+    return metroIdx.get(line);
+  };
+  data.elev = {};
+  let under = 0, total = 0;
+  data.shapes = data.shapes.map((enc, si) => {
+    const find = finder(lineOf.get(si));
+    const pts = resample(decodePolyline(enc), 10);
+    total++;
+    // altitude brute, avec la direction locale du tracé
+    const raw = pts.map((p, i) => {
+      const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+      return find(p, Math.atan2(b[1] - a[1], (b[0] - a[0]) * Math.cos(rad(p[1]))));
+    });
+    if (raw.every((z) => !z)) return enc; // au sol (ou inconnu) sur tout le tracé
+    // trous comblés par interpolation, puis médiane (5 points) et moyenne glissante (± 60 m)
+    const known = raw.map((z, i) => (z == null ? -1 : i)).filter((i) => i >= 0);
+    const filled = raw.map((z, i) => {
+      if (z != null) return z;
+      const nx = known.find((k) => k > i), pv = [...known].reverse().find((k) => k < i);
+      if (pv == null) return raw[nx]; if (nx == null) return raw[pv];
+      return raw[pv] + (raw[nx] - raw[pv]) * (i - pv) / (nx - pv);
+    });
+    const med = filled.map((_, i) => { const w = filled.slice(Math.max(0, i - 2), i + 3).sort((x, y) => x - y); return w[w.length >> 1]; });
+    const z = med.map((_, i) => { const w = med.slice(Math.max(0, i - 6), i + 7); return w.reduce((s, v) => s + v, 0) / w.length; });
+    if (z.every((v) => Math.abs(v) < 1)) return enc;
+    const keep = simplify3(pts, z, 1.5, 0.8);
+    under++;
+    data.elev[si] = keep.map((i) => Math.round(z[i] * 2));
+    return encodePolyline(keep.map((i) => pts[i]));
+  });
+  console.log(`Altitude des voies : ${under} tracés sur ${total} en souterrain ou sur viaduc`);
 }
 
 function recalibrate(data, ways) {
@@ -228,18 +519,20 @@ function recalibrate(data, ways) {
   const main = ways.filter((w) => !/^(yard|siding|spur)$/.test(w.tags.service || ''));
   const subwayWays = ways.filter((w) => w.tags.railway === 'subway');
   const allIdx = segIndex(main.map(geom));
+  const allDir = segIndexDir(main.map(geom));
   const railGraph = graph(ways.filter((w) => !/^(yard|siding)$/.test(w.tags.service || '')).map(gw));
-  const subwayAll = { idx: segIndex(main.filter((w) => w.tags.railway === 'subway').map(geom)), g: graph(subwayWays.map(gw)) };
+  const subwayAll = { idx: segIndex(main.filter((w) => w.tags.railway === 'subway').map(geom)), dir: segIndexDir(main.filter((w) => w.tags.railway === 'subway').map(geom)), g: graph(subwayWays.map(gw)) };
   const metro = new Map();
   const metroFor = (line) => {
     if (!metro.has(line)) {
       const name = String(net.lines[line].name).toLowerCase();
       const ws = subwayWays.filter((w) => String(w.tags.ref || '').toLowerCase().replace(/^m/, '').split(/[;,]/).includes(name) && !/^(yard|siding|spur)$/.test(w.tags.service || ''));
-      metro.set(line, ws.length < 3 ? subwayAll : { idx: segIndex(ws.map(geom)), g: graph(ws.map(gw)), fallback: subwayAll });
+      metro.set(line, ws.length < 3 ? subwayAll : { idx: segIndex(ws.map(geom)), dir: segIndexDir(ws.map(geom)), g: graph(ws.map(gw)), fallback: subwayAll });
     }
     return metro.get(line);
   };
-  const ctx = (line) => (net.lines[line].mode === 'metro' ? metroFor(line) : { idx: allIdx, g: railGraph });
+  const railCtx = { idx: allIdx, dir: allDir, g: railGraph };
+  const ctx = (line) => (net.lines[line].mode === 'metro' ? metroFor(line) : railCtx);
   const inZone = (p) => p[1] > 48.12 && p[1] < 49.23 && p[0] > 1.42 && p[0] < 3.58;
 
   const fixedPairs = new Map(); // ligne|a|b (non orienté) -> points corrigés (a → b)
