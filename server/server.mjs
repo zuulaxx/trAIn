@@ -27,7 +27,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { fetchLive, nextFetchDelay, FEED_PERIOD_S, PUBLISH_LAG_S } from '../src/core/siri.mjs';
-import { fetchSncf, prepareTimetable, buildPayload } from '../src/core/sncf.mjs';
+import { fetchSncf, fetchSituations, prepareTimetable, buildPayload, RealtimeMemory } from '../src/core/sncf.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -96,18 +96,21 @@ async function refresh() {
 // Le flux temps réel SNCF (≈ 14 Mo, sans clé ni quota) est renouvelé toutes les
 // ≈ 95 s : on l'appelle juste après chaque nouvelle version.
 const SNCF_PERIOD_S = 95;
-let timetable = null;
+let timetable = null, stationNames = null;
 try {
+  stationNames = new Map(Object.entries(JSON.parse(fs.readFileSync(path.join(PUBLIC, 'data', 'france.json'), 'utf8')).stations).map(([u, v]) => [u, v[0]]));
   timetable = prepareTimetable(JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'sncf-horaires.json'), 'utf8')));
   console.log(`Grandes lignes : ${timetable.trips.length} trains (horaires du ${timetable.raw.generated})`);
 } catch (e) {
   console.error('⚠  Horaires grandes lignes absents (npm run build:france) :', e.message);
 }
-const glState = { rt: null, data: null, lastFetch: 0, fetching: null, error: null, nextAt: 0, same: 0, errors: 0, calls: 0 };
+const glState = { rt: null, mem: new RealtimeMemory(), sx: null, sxAt: 0, sxError: null, data: null, lastFetch: 0, fetching: null, error: null, nextAt: 0, same: 0, errors: 0, calls: 0 };
+// Messages voyageurs (motifs de retard…) : ≈ 3 Mo, relus toutes les 3 min au plus
+const SX_EVERY_MS = 180_000;
 
 function rebuildGl() {
   if (!timetable) return;
-  const p = buildPayload(timetable, glState.rt, Date.now() / 1000);
+  const p = buildPayload(timetable, glState.rt ? glState.mem.rt : null, Date.now() / 1000, glState.sx, stationNames);
   const json = JSON.stringify(p);
   glState.data = { json, gz: zlib.gzipSync(json), t: p.t, src: p.src };
 }
@@ -122,7 +125,11 @@ async function refreshGl() {
       glState.error = null;
       glState.errors = 0;
       if (glState.rt && rt.src === glState.rt.src) glState.same++;
-      else { glState.same = 0; glState.rt = rt; console.log(new Date().toISOString(), 'SNCF OK', `âge ${Math.round(Date.now() / 1000 - rt.src)} s`, `${rt.journeys.length} trains Paris`); }
+      else { glState.same = 0; glState.rt = rt; glState.mem.add(rt); console.log(new Date().toISOString(), 'SNCF OK', `âge ${Math.round(Date.now() / 1000 - rt.src)} s`, `${rt.journeys.length} trains Paris`); }
+      if (Date.now() - glState.sxAt > SX_EVERY_MS) {
+        glState.sxAt = Date.now();
+        try { glState.sx = await fetchSituations(); glState.sxError = null; } catch (e) { glState.sxError = String(e.message || e); }
+      }
     } catch (e) {
       glState.errors++;
       glState.error = String(e.message || e);
@@ -228,6 +235,7 @@ const server = http.createServer(async (req, res) => {
       sncf: {
         timetable: timetable ? timetable.raw.generated : null, lastFetch: glState.lastFetch ? new Date(glState.lastFetch).toISOString() : null,
         lastError: glState.error, age: glState.rt ? Math.round(Date.now() / 1000 - glState.rt.src) : null, calls: glState.calls,
+        messages: glState.sx ? glState.sx.length : null, messagesError: glState.sxError, remembered: glState.mem.map.size,
         trains: glState.data ? JSON.parse(glState.data.json).stats : null,
       },
       traffic: { ...traffic, megabytes: Math.round(traffic.bytes / 1e5) / 10 },

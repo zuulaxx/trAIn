@@ -193,7 +193,9 @@ export class Mainline {
     this.t = data.t;
     this.src = data.src;
     const next = new Map();
-    for (const [id, num, cat, ri, rawStops, flags, rec, cp] of data.trains) {
+    // Messages voyageurs : motif du retard (cause) ou information
+    const sits = (data.situations || []).map(([sev, summary, desc]) => ({ sev, summary, desc, ...classifyMessage(summary, desc) }));
+    for (const [id, num, cat, ri, rawStops, flags, rec, cp, msgs, prev] of data.trains) {
       const abs = (x) => (x == null ? null : t0 + x);
       const stops = [];
       for (const [st, aA, aD, eA, eD, qA, qD, f, name] of rawStops) {
@@ -211,14 +213,25 @@ export class Mainline {
       const tr = {
         id, num, cat, route: ri >= 0 ? data.routes[ri] : null, stops,
         cancelled: !!(flags & 1), rt: !!(flags & 2), added: !!(flags & 4), rec: rec == null ? null : t0 + rec, cp: cp || [],
+        messages: (msgs || []).map((i) => sits[i]).filter(Boolean),
+        prev: prev ? { ids: prev[0], at: prev[1] } : null,
       };
       tr.hs = HS.has(cat);
       tr.brand = cat === 'ter' ? brandOf(tr) : null;
       tr.stock = stockOf(tr);
       tr.livery = liveryOf(tr);
       tr.color = colorOf(tr);
-      tr.origin = stops[0].st;
-      tr.dest = stops[stops.length - 1].st;
+      // Origine et terminus réels : des arrêts supprimés en début ou en fin de parcours
+      // signifient une origine ou un terminus modifié
+      const served = stops.filter((x) => !x.x);
+      tr.originPlanned = stops[0].st;
+      tr.destPlanned = stops[stops.length - 1].st;
+      tr.origin = (served[0] || stops[0]).st;
+      tr.dest = (served[served.length - 1] || stops[stops.length - 1]).st;
+      tr.first = served[0] || stops[0];
+      tr.last = served[served.length - 1] || stops[stops.length - 1];
+      tr.depDelay = tr.first.D - tr.first.aD;
+      tr.arrDelay = tr.last.A - tr.last.aA;
       tr.route_ = stops.filter((s) => !s.x && this.stations[s.st]?.lon != null);
       tr.legs = [];
       for (let k = 0; k < tr.route_.length - 1; k++) tr.legs.push(this.legPath(tr.route_[k].st, tr.route_[k + 1].st, tr.hs));
@@ -233,6 +246,21 @@ export class Mainline {
   }
 
   label(tr) { return `${CATS[tr.cat].label} ${tr.num}`; }
+
+  /** Trajets précédents probables de la rame (rame réutilisée), du plus récent au plus ancien. */
+  history(tr, max = 4) {
+    const out = [];
+    const seen = new Set([tr.id]);
+    let cur = tr;
+    while (cur?.prev && out.length < max) {
+      const group = cur.prev.ids.map((id) => this.trains.get(id)).filter((p) => p && !seen.has(p.id));
+      if (!group.length) break;
+      group.forEach((p) => seen.add(p.id));
+      out.push({ trains: group, at: cur.prev.at, for: cur });
+      cur = group[0];
+    }
+    return out;
+  }
   name(uic) { return this.stations[uic]?.name || uic; }
 
   /**
@@ -399,6 +427,19 @@ export class Mainline {
     }
     return best?.s || null;
   }
+}
+
+/**
+ * Message SNCF : motif d'un retard (« Cause : … », « Motif : … ») ou information
+ * (affluence, voitures hors quai, travaux…). Renvoie { cause, reason }.
+ */
+export function classifyMessage(summary = '', desc = '') {
+  const text = summary + '\n' + desc;
+  const m = text.match(/(?:cause|motif)\s*:\s*([^\n]+)/i);
+  if (m) return { cause: true, reason: m[1].trim().replace(/\s+/g, ' ') };
+  const delayish = /retard|ralenti|distance de s[ée]curit|panne|incident|individu|personnes? (?:sur|aux abords)|obstacle|heurt|animal|gibier|intemp|m[ée]t[ée]o|malaise|accident|d[ée]rangement|d[ée]faillance|perturb|interruption|bagage|colis|vol de c[aâ]ble|gr[eè]ve|mouvement social|supprim/i;
+  if (delayish.test(text)) return { cause: true, reason: (desc || summary).trim().replace(/\s+/g, ' ') };
+  return { cause: false, reason: null };
 }
 
 /** Côté de circulation : à gauche en France, à droite en Alsace-Moselle (héritage allemand). */

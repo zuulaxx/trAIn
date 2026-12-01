@@ -42,8 +42,24 @@ partout en France.
   - la **maquette 3D et la vue de profil** du train. Par exemple : TGV Duplex
     (2 motrices + 8 voitures) ou deux rames attelées (4 motrices), locomotive et voitures
     Corail, automotrice Regiolis ou Regio 2N aux couleurs de la région.
+- **Retards comme dans SNCF Connect** : nouvelle heure en orange, heure prévue barrée,
+  retard à chaque arrêt. Un résumé indique le retard au départ et à l'arrivée, par exemple
+  « Parti avec 10 min de retard · arrivée prévue avec 5 min de retard · Rattrape 5 min ».
+  Les arrêts ajoutés ou supprimés et les changements de terminus ou d'origine sont signalés
+  (« Terminus modifié : Dijon au lieu de Lyon »).
+- **Motif de chaque retard** et informations voyageurs publiés par la SNCF : rame
+  réutilisée, ralentissement pour garder la distance de sécurité, personnes sur les voies,
+  panne, travaux, forte affluence, voitures hors quai…
+- **Trajet précédent de la rame** quand la SNCF indique que la rame a été retardée sur son
+  trajet précédent. C'est une déduction, voir plus bas.
+- **Voir le trajet** : le parcours du train passe en surbrillance (halo, tirets animés dans
+  le sens de la marche, partie déjà parcourue en gris, gares avec leur heure) et le reste
+  de la carte s'estompe.
+- **Suivre ce train** : la caméra zoome sur le train en vue 3D, le suit et met son trajet
+  en surbrillance. Un train qui n'est pas encore en gare (ou déjà arrivé) ne peut pas
+  être suivi : un message l'explique.
 - **Clic sur une gare** (ou sur une gare parisienne IDFM) : tableau des départs et
-  arrivées grandes lignes, avec la voie.
+  arrivées grandes lignes, avec la voie et le motif des retards.
 - **Recherche** d'une gare (« Dijon », « Lyon Part Dieu ») ou d'un numéro de train
   (« 6616 », « 891151 »).
 - Filtre « Grandes lignes » pour les masquer.
@@ -56,6 +72,7 @@ partout en France.
 | Lignes, couleurs, gares, tracés, temps de parcours | **GTFS** officiel IDFM (open data) → `public/data/network.json` |
 | Grandes lignes : horaires, gares desservies | **GTFS SNCF** (open data, TGV / Intercités / TER) → `data/sncf-horaires.json` |
 | Grandes lignes : retards, suppressions, **voies** | **Temps réel SNCF**, flux *SIRI Lite Estimated Timetable* (open data, sans clé), via transport.data.gouv.fr |
+| Grandes lignes : **motifs des retards**, informations voyageurs | **Situations SNCF**, flux *SIRI Lite Situation Exchange* (open data, sans clé) |
 | Grandes lignes : tracé des voies dans toute la France | **SNCF Réseau** : formes des lignes du Réseau Ferré National, lignes à grande vitesse, liste des gares → `public/data/france.json` |
 | Fond de carte et bâtiments 3D | OpenFreeMap / OpenStreetMap |
 
@@ -118,8 +135,24 @@ freinage.
 - **Sens de circulation** : à gauche, comme sur tout le réseau français, et à droite en
   Alsace-Moselle.
 - **Temps réel** : le flux SNCF est renouvelé toutes les ≈ 95 s. Le serveur le récupère
-  dès qu'une nouvelle version est disponible. Un train sans information temps réel est
+  dès qu'une nouvelle version est disponible (4 à 6 s après, mesuré), et le site
+  l'interroge au moment où la version suivante doit arriver. Les messages voyageurs sont
+  relus toutes les 3 min. Un train sans information temps réel est
   placé d'après son horaire prévu, et sa fiche l'indique.
+- **Motifs et messages** : publiés par la SNCF pour chaque numéro de train, sans date. Un
+  message qui cite des gares (« à MARSEILLE », « entre POITIERS et ANGOULÊME ») dont aucune
+  n'est desservie par le train ne lui est pas attribué : c'est un autre train de même
+  numéro.
+- **Trajet précédent de la rame** : l'enchaînement des rames (quelle rame assure quel
+  trajet) **n'est pas publié en données ouvertes**. SNCF Connect l'affiche grâce à une
+  source interne. Quand la SNCF indique « le matériel… a été retardé sur son précédent
+  trajet à PARIS GARE DE LYON », le site retient le train de même catégorie arrivé juste
+  avant dans cette gare : son retard à l'arrivée plus le temps de retournement doit
+  correspondre au départ retardé. Il est affiché comme « probable », et la recherche
+  continue sur plusieurs trajets si ce train a lui-même été retardé par une réutilisation.
+  Seuls les trajets qui desservent Paris peuvent être retrouvés. Le serveur garde en
+  mémoire le temps réel de la journée : un train arrivé disparaît du flux SNCF, mais son
+  retard reste connu.
 - **Composition** : la composition exacte du jour (nombre de rames, de voitures) n'est
   **pas publiée en données ouvertes**. SNCF Connect l'affiche grâce à une source interne
   de la SNCF, non accessible. Le site montre donc le **matériel habituel** de chaque ligne
