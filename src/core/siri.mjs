@@ -8,11 +8,14 @@
  *   {
  *     t:   heure de récupération (epoch s),
  *     src: horodatage de la réponse IDFM (epoch s),
- *     j: [ [id, ligne, destination, mission, sens, [ [siri, arr, dep, statut, quai, aArr, aDep], ... ] ], ... ]
+ *     j: [ [id, ligne, destination, mission, sens, [ [siri, arr, dep, statut, quai, aArr, aDep, prox], ... ], rec ], ... ]
  *   }
  *
  * Les heures sont en secondes relatives à `t` (pour réduire la taille).
  * Statuts : 0 à l'heure, 1 retardé, 2 supprimé, 3 pas d'info, 4 arrivé.
+ * prox : observation réelle de la signalisation, bien plus précise que l'heure
+ *   prévue : 1 « à l'approche », 2 « à quai », 0 sinon.
+ * rec : heure de la dernière mise à jour de la course par l'exploitant.
  *
  * Fonctionne à l'identique dans Node.js (>= 18) et dans Cloudflare Workers.
  */
@@ -51,7 +54,9 @@ export function compactJourney(j, now) {
     if (t == null) continue;
     const st = STATUS[c.DepartureStatus] ?? STATUS[c.ArrivalStatus] ?? 0;
     const quai = val(c.DeparturePlatformName) || val(c.ArrivalPlatformName) || '';
-    calls.push([key, arr, dep, st === 0 && STATUS[c.ArrivalStatus] === 2 ? 2 : st, quai, aArr, aDep, t]);
+    const note = (val(c.CallNote) + ' ' + val(c.ArrivalProximityText)).toLowerCase();
+    const prox = /à quai|a quai/.test(note) ? 2 : /approche/.test(note) ? 1 : 0;
+    calls.push([key, arr, dep, st === 0 && STATUS[c.ArrivalStatus] === 2 ? 2 : st, quai, aArr, aDep, t, prox]);
   }
   if (!calls.length) return null;
   calls.sort((a, b) => a[7] - b[7]);
@@ -67,7 +72,8 @@ export function compactJourney(j, now) {
     val(j.DestinationName) || val(j.DirectionName),
     val(j.VehicleJourneyName) || val(j.JourneyNote),
     val(j.DirectionRef) === 'Retour' ? 'R' : val(j.DirectionRef) === 'Aller' ? 'A' : '',
-    kept.map((c) => [c[0], rel(c[1]), rel(c[2]), c[3], c[4], rel(c[5]), rel(c[6])]),
+    kept.map((c) => [c[0], rel(c[1]), rel(c[2]), c[3], c[4], rel(c[5]), rel(c[6]), c[8]]),
+    rel(ts(j.RecordedAtTime)),
   ];
 }
 

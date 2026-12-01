@@ -58,9 +58,20 @@ freinage.
   par sens. Les rames roulent à droite sur le réseau RATP (métro, RER A et B dans Paris) et
   à gauche sur le réseau SNCF, comme dans la réalité. L'écart entre les voies est grossi
   comme les rames, pour que deux trains qui se croisent restent bien distincts.
-- **Limite** : les données IDFM sont des prévisions mises à jour toutes les 1 à 2 minutes
-  environ, avec 1 à 2 minutes de décalage. Le site ne peut donc pas suivre un arrêt ou un
-  ralentissement à la seconde près comme le ferait un traceur GPS.
+- **Signaux réels** : le flux IDFM contient, pour une partie des passages, des observations
+  de la signalisation : « Métro à l'approche », « Métro à quai », « arrivé » (RER, Transilien).
+  Elles sont précises à quelques secondes et servent de point d'ancrage à la position.
+- **Heures du métro lissées** : les heures RATP sont arrondies à la minute. Pour chaque rame,
+  les heures annoncées de station en station sont combinées avec les temps de parcours
+  habituels (filtre de Kalman avec lissage arrière) : les erreurs d'arrondi se compensent.
+  Réglages mesurés sur les données réelles (écart moyen résiduel ≈ 3 s).
+- **Précision affichée** : la fiche d'un train indique la précision estimée de sa position
+  (« ± 80 m »), l'âge de l'information et si un signal réel a été reçu. Quand la position
+  devient incertaine (données anciennes, arrêt imprévu), une zone de présence probable,
+  à l'échelle réelle, est dessinée autour du train.
+- **Limite** : il n'existe pas de position GPS publique des métros et RER. Les données IDFM
+  sont mises à jour toutes les 1 à 2 minutes environ, avec 1 à 2 minutes de décalage : un
+  arrêt imprévu n'est visible qu'à la mise à jour suivante.
 
 ### Quota de l'API PRIM
 

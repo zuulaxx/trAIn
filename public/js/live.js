@@ -19,6 +19,13 @@ const DWELL = { metro: 25, rer: 40, train: 40 };
 // Longueur réelle des rames (m), pour l'espacement minimal entre deux trains
 const REAL_LEN = { metro: 90, rer: 220, train: 200 };
 const M_LAT = 111320;
+// Métro RATP : réglages du lissage des heures (mesurés sur les données IDFM).
+// Les heures annoncées sont arrondies à la minute (± 15 s d'erreur typique) ;
+// les signaux « à l'approche » / « à quai » viennent de la signalisation et sont
+// précis à quelques secondes. « À l'approche » précède l'heure de référence de ~20 s.
+const LEG_EXTRA = 17; // s ajoutées au temps de parcours GTFS entre deux heures annoncées
+const APPROACH_LAG = 20;
+const SIG_ROUNDED = 15, SIG_SIGNAL = 6, SIG_LEG = 10;
 
 export class LiveState {
   constructor(net) {
@@ -36,11 +43,11 @@ export class LiveState {
     const now = data.t;
     const list = [];
     const ratp = new Map(); // ligne -> passages (métro : identifiants de course peu fiables)
-    for (const [id, line, dest, mission, dirRef, rawCalls] of data.j) {
+    for (const [id, line, dest, mission, dirRef, rawCalls, rec] of data.j) {
       if (!net.lines[line]) continue;
       const abs = (x) => (x == null ? null : t0 + x);
       const calls = [];
-      for (const [k, arr, dep, status, quai, aArr, aDep] of rawCalls) {
+      for (const [k, arr, dep, status, quai, aArr, aDep, prox = 0] of rawCalls) {
         const st = net.siri[k];
         if (!st) continue;
         let A = abs(arr ?? dep), D = abs(dep ?? arr);
@@ -48,7 +55,7 @@ export class LiveState {
         if (D < A) D = A;
         const prev = calls[calls.length - 1];
         if (prev && prev.st === st) { prev.D = Math.max(prev.D, D); continue; }
-        calls.push({ st, A, D, status, quai, aA: abs(aArr ?? aDep), aD: abs(aDep ?? aArr) });
+        calls.push({ st, A, D, status, quai, aA: abs(aArr ?? aDep), aD: abs(aDep ?? aArr), prox });
       }
       if (!calls.length) continue;
       if (id.startsWith('RATP')) {
@@ -56,7 +63,14 @@ export class LiveState {
         for (const c of calls) if (c.D >= now - 90) ratp.get(line).push({ ...c, dest, dirRef });
       } else {
         for (let k = 1; k < calls.length - 1; k++) this.addDwell(line, calls[k]);
-        list.push({ id, line, dest, mission, dirRef, calls });
+        // « arrivé » (signal réel) : le train est en gare depuis au plus la dernière
+        // mise à jour, même si l'heure prévue n'est pas encore atteinte
+        const recAbs = rec != null ? t0 + rec : null;
+        for (const c of calls) {
+          c.sig = 15;
+          if (c.status === STATUS.ARRIVED && recAbs != null && c.A > recAbs) { c.A = recAbs; if (c.D < c.A) c.D = c.A; c.sig = 6; }
+        }
+        list.push({ id, line, dest, mission, dirRef, calls, rec: recAbs });
       }
     }
     for (const [line, calls] of ratp) list.push(...this.chainRatp(line, calls));
@@ -236,15 +250,17 @@ export class LiveState {
       used.add(id);
       const dest = seq[seq.length - 1].dest;
       const first = seq[0];
-      const jc = seq.map(({ st, A, D, status, quai, aA, aD }) => ({ st, A, D, status, quai, aA, aD }));
+      const jc = seq.map(({ st, A, D, status, quai, aA, aD, prox }) => ({ st, A, D, status, quai, aA, aD, prox }));
+      // Heures lissées : chaque heure annoncée est combinée avec ses voisines et les
+      // temps de parcours habituels (les erreurs d'arrondi se compensent), en
+      // s'appuyant d'abord sur les signaux précis « à l'approche » / « à quai ».
+      const { x, P } = this.smoothTimes(line, seq);
       for (let k = 0; k < jc.length; k++) {
+        let t = x[k];
+        if (k > 0) t = Math.max(t, jc[k - 1].T + 0.5 * (seq[k - 1].run || 40) + 10);
+        jc[k].A = jc[k].D = Math.round(t);
+        jc[k].sig = Math.sqrt(P[k]);
         this.addDwell(line, jc[k]);
-        // heures incohérentes (bruit) : une rame met au moins la moitié du temps
-        // de parcours habituel pour rejoindre la gare suivante
-        if (k > 0) {
-          const minA = jc[k - 1].D + 0.5 * (seq[k - 1].run || 40);
-          if (jc[k].A < minA) { const sh = minA - jc[k].A; jc[k].A += sh; jc[k].D += sh; if (jc[k].T != null) jc[k].T += sh; }
-        }
       }
       const j = { id, line, dest, mission: '', dirRef: first.dirRef, virtual: true, calls: jc };
       if (first.route) {
@@ -259,6 +275,33 @@ export class LiveState {
     }
     (this._ratpChains ||= new Map()).set(line, nextChains);
     return out;
+  }
+
+  /**
+   * Lissage (filtre de Kalman + lissage arrière) des heures d'une rame de métro.
+   * x[k] : heure estimée en station k ; P[k] : variance (s²).
+   */
+  smoothTimes(line, seq) {
+    const n = seq.length;
+    const z = seq.map((c) => (c.prox === 1 ? c.A + APPROACH_LAG : c.prox === 2 ? c.A - 10 : c.A));
+    const r = seq.map((c) => (c.prox ? SIG_SIGNAL : SIG_ROUNDED) ** 2);
+    const xf = [z[0]], Pf = [r[0]], xp = [z[0]], Pp = [r[0]];
+    for (let k = 1; k < n; k++) {
+      const run = seq[k - 1].run ?? this.net.segment(line, seq[k - 1].st, seq[k].st)?.run;
+      const m = run != null ? run + LEG_EXTRA : z[k] - z[k - 1];
+      xp[k] = xf[k - 1] + m;
+      Pp[k] = Pf[k - 1] + SIG_LEG ** 2;
+      const K = Pp[k] / (Pp[k] + r[k]);
+      xf[k] = xp[k] + K * (z[k] - xp[k]);
+      Pf[k] = (1 - K) * Pp[k];
+    }
+    const x = [...xf], P = [...Pf];
+    for (let k = n - 2; k >= 0; k--) {
+      const C = Pf[k] / Pp[k + 1];
+      x[k] = xf[k] + C * (x[k + 1] - xp[k + 1]);
+      P[k] = Pf[k] + C * C * (P[k + 1] - Pp[k + 1]);
+    }
+    return { x, P };
   }
 
   legPath(j, leg) {
@@ -343,7 +386,20 @@ export class LiveState {
     else pos = { lon: s.pt[0], lat: s.pt[1], bearing: s.path ? s.path.at(s.f * s.path.length + (s.f ? -1 : 1)).bearing : m?.bearing ?? this.stationBearing(j, s) };
     if (s.kind === 'moving') this.memo.get(j.id).bearing = pos.bearing;
     else if (m?.bearing != null) this.memo.get(j.id).bearing = m.bearing;
-    return { ...s, ...pos, stopped, delay: this.delay(j, now) };
+    return { ...s, ...pos, stopped, delay: this.delay(j, now), ...this.uncertainty(j, s, now, stopped) };
+  }
+
+  /**
+   * Précision de la position (en secondes de trajet) : erreur des heures IDFM
+   * (lissée, très faible après un signal « à l'approche » / « arrivé »), qui
+   * augmente avec l'âge des données et pendant un arrêt imprévu.
+   */
+  uncertainty(j, s, now, stopped) {
+    const c = j.route[s.kind === 'station' && s.idx != null ? s.idx : s.next ?? 0] || j.route[j.route.length - 1];
+    const age = Math.max(0, now - (j.rec ?? this.sourceAt ?? this.fetchedAt));
+    let unc = Math.hypot(c?.sig ?? 20, 0.12 * age);
+    if (stopped) unc += Math.min(600, now - s.heldSince);
+    return { unc: Math.round(unc), age: Math.round(age), signal: !!c?.prox || c?.status === STATUS.ARRIVED };
   }
 
   /**

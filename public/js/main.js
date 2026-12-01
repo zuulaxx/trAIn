@@ -140,6 +140,17 @@ function addNetworkLayers() {
   }
   map.addImage('train-arrow', arrowIcon(), { pixelRatio: 2 });
   map.addSource('vehicles', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  // Zone de présence probable (au sol, en mètres réels) quand la position est incertaine
+  const mpp = (z) => (40075016.686 * Math.cos((48.86 * Math.PI) / 180)) / (512 * Math.pow(2, z));
+  map.addLayer({
+    id: 'veh-unc', type: 'circle', source: 'vehicles', filter: ['>', ['get', 'um'], 0],
+    paint: {
+      'circle-radius': ['interpolate', ['exponential', 2], ['zoom'], 8, ['/', ['get', 'um'], mpp(8)], 22, ['/', ['get', 'um'], mpp(22)]],
+      'circle-color': ['get', 'color'], 'circle-opacity': 0.16, 'circle-blur': 0.35,
+      'circle-stroke-color': ['get', 'color'], 'circle-stroke-width': 1.5, 'circle-stroke-opacity': 0.5,
+      'circle-pitch-alignment': 'map',
+    },
+  });
   map.addLayer({
     id: 'veh-halo', type: 'circle', source: 'vehicles', filter: ['!=', ['get', 'halo'], ''],
     paint: {
@@ -210,6 +221,7 @@ function applyFilters() {
   }
   map.setFilter('veh-halo', ['all', ['!=', ['get', 'halo'], ''], lineF]);
   map.setFilter('veh-hit', lineF);
+  map.setFilter('veh-unc', ['all', ['>', ['get', 'um'], 0], lineF]);
   updateVehicles(true);
 }
 
@@ -223,6 +235,14 @@ function setIconScale(k) {
 }
 
 // ------------------------------------------------------------------ trains
+const SPEED = { metro: 9, rer: 14, train: 16 }; // vitesse moyenne (m/s) pour convertir la précision
+const UNC_SHOW = 45; // au-delà (s), la zone de présence probable est dessinée
+/** Rayon (m) de la zone où se trouve probablement le train, 0 si la position est sûre. */
+function uncMeters(s, line) {
+  if (!s.unc || s.unc < UNC_SHOW) return 0;
+  return Math.min(1500, Math.round(s.unc * SPEED[line.mode]));
+}
+
 let lastUpdate = 0;
 function updateVehicles(force = false) {
   if (!live || !map.getSource('vehicles')) return;
@@ -255,7 +275,8 @@ function updateVehicles(force = false) {
       type: 'Feature',
       properties: {
         ...props, icon: (isSel ? 'vehsel-' : 'veh-') + j.line, tag: (isSel ? 'tagsel-' : 'tag-') + j.line,
-        bearing: s.bearing, moving: s.kind === 'moving' && !s.stopped, halo,
+        bearing: s.bearing, moving: s.kind === 'moving' && !s.stopped, halo, color: line.color,
+        um: uncMeters(s, line),
         rank: isSel ? 100 : MODE_RANK[line.mode], label: '→ ' + j.dest,
       },
       geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
@@ -429,6 +450,8 @@ function renderVehicle(id, now) {
     else if (s.stopped) where = `<span class="tag bad">À l'arrêt / ralenti</span>`;
     else if (s.kind === 'station') where = `À quai à <b>${esc(net.stations[s.st].name)}</b>`;
     else where = `Entre <b>${esc(net.stations[s.from].name)}</b> et <b>${esc(net.stations[s.to].name)}</b>`;
+    const m = Math.max(10, Math.round((s.unc * SPEED[line.mode]) / 10) * 10);
+    where += `<div class="precision ${s.unc >= UNC_SHOW ? 'low' : ''}">${s.signal ? '📡 Signal réel reçu · ' : ''}Position estimée à ± ${m < 1000 ? m + ' m' : (m / 1000).toFixed(1) + ' km'}${s.unc >= UNC_SHOW ? ' (incertaine)' : ''} · info IDFM il y a ${s.age < 90 ? s.age + ' s' : Math.round(s.age / 60) + ' min'}</div>`;
   }
   const delay = live.delay(j, now);
   const stops = live.stops(j);
