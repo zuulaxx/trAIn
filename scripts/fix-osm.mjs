@@ -25,7 +25,10 @@ import { Network, decodePolyline } from '../public/js/network.js';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = path.join(ROOT, 'public', 'data', 'network.json');
 const CACHE = path.join(ROOT, '.cache', 'osm', 'rails-all.json');
-const OVERPASS = ['https://maps.mail.ru/osm/tools/overpass/api/interpreter', 'https://overpass-api.de/api/interpreter'];
+const OVERPASS = ['https://maps.mail.ru/osm/tools/overpass/api/interpreter', 'https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+// Quais des gares et stations (contour, niveau) : point d'arrêt des trains au milieu du quai réel
+const PLATFORM_CACHE = path.join(ROOT, '.cache', 'osm', 'platforms.json');
+const PLATFORM_QUERY = '[out:json][timeout:300][bbox:48.10,1.40,49.25,3.60];(way["railway"="platform"];way["public_transport"="platform"]["subway"="yes"];way["public_transport"="platform"]["train"="yes"];);out tags geom;';
 // toutes les voies, de service comprises (aiguillages, voies de gare : continuité de l'itinéraire)
 const QUERY = '[out:json][timeout:300][bbox:48.10,1.40,49.25,3.60];way["railway"~"^(rail|subway|light_rail)$"];out tags geom;';
 
@@ -156,21 +159,23 @@ function route(g, from, to, corridor, limit) {
   return pts.reverse();
 }
 
-function loadOsm() {
-  if (!fs.existsSync(CACHE)) {
-    fs.mkdirSync(path.dirname(CACHE), { recursive: true });
+function overpass(file, query, what) {
+  if (!fs.existsSync(file)) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
     for (const url of OVERPASS) {
       try {
-        console.log('Téléchargement des voies OpenStreetMap…', url);
-        execFileSync('curl', ['-sSf', '--max-time', '600', '--retry', '2', '-o', CACHE, '--data-urlencode', 'data=' + QUERY, url], { stdio: 'inherit' });
-        JSON.parse(fs.readFileSync(CACHE, 'utf8'));
+        console.log(`Téléchargement ${what} OpenStreetMap…`, url);
+        execFileSync('curl', ['-sSf', '--max-time', '600', '--retry', '2', '-o', file, '--data-urlencode', 'data=' + query, url], { stdio: 'inherit' });
+        if (!JSON.parse(fs.readFileSync(file, 'utf8')).elements) throw new Error('réponse invalide');
         break;
-      } catch (e) { fs.rmSync(CACHE, { force: true }); console.warn('  échec :', e.message.split('\n')[0]); }
+      } catch (e) { fs.rmSync(file, { force: true }); console.warn('  échec :', e.message.split('\n')[0]); }
     }
   }
-  if (!fs.existsSync(CACHE)) return null;
-  return JSON.parse(fs.readFileSync(CACHE, 'utf8')).elements.filter((w) => w.geometry?.length > 1);
+  if (!fs.existsSync(file)) return null;
+  return JSON.parse(fs.readFileSync(file, 'utf8')).elements.filter((w) => w.geometry?.length > 1);
 }
+const loadOsm = () => overpass(CACHE, QUERY, 'des voies');
+const loadPlatforms = () => overpass(PLATFORM_CACHE, PLATFORM_QUERY, 'des quais') || [];
 
 function main() {
   const data = JSON.parse(fs.readFileSync(OUT, 'utf8'));
@@ -182,7 +187,7 @@ function main() {
     if (process.env.CI) { console.error('OpenStreetMap injoignable : mise à jour annulée'); process.exit(1); }
     console.warn('⚠  OpenStreetMap injoignable : tracés IDFM conservés');
   }
-  unifyLegs(data, ctx);
+  unifyLegs(data, ctx, ways ? loadPlatforms() : []);
   if (ways) elevation(data, ways);
   fs.writeFileSync(OUT, JSON.stringify(data));
 }
@@ -195,7 +200,7 @@ function main() {
  * voyageurs : voies de service, de garage et raccordements d'ateliers disparaissent.
  * Pour chaque paire de gares, on garde le tracé le plus proche des voies réelles (OSM).
  */
-function unifyLegs(data, ctx) {
+function unifyLegs(data, ctx, platforms = []) {
   const net = new Network(data);
   const groups = new Map(); // ligne|a|b (non orienté) -> [{ pi, k, a, pts }]
   data.patterns.forEach((p, pi) => {
@@ -230,7 +235,7 @@ function unifyLegs(data, ctx) {
     const [, x, y] = key.split('|');
     chosen.set(key, { line, a: best.c.a, b: best.c.a === x ? y : x, pts: best.c.pts, list });
   }
-  if (ctx) snapStations(chosen, ctx, data.stations);
+  if (ctx) snapStations(chosen, ctx, data.stations, platformAnchors(chosen, platforms, data.stations));
   cleanJunctions(chosen);
   for (const g of chosen.values()) {
     const idx = addShape(g.pts);
@@ -268,7 +273,7 @@ function endRegion(pts, maxLen, step) {
  * Tous les tronçons d'une ligne qui touchent une gare finissent désormais au même
  * point, sur la voie, au plus près du point officiel.
  */
-function snapStations(chosen, ctx, stations) {
+function snapStations(chosen, ctx, stations, anchors = new Map()) {
   const byStation = new Map(); // ligne|gare -> extrémités de tronçons
   for (const g of chosen.values()) {
     if (g.a === g.b) continue;
@@ -290,7 +295,8 @@ function snapStations(chosen, ctx, stations) {
     const mid = [0, 1].map((c) => regions.reduce((s, r) => s + r[0].p[c], 0) / regions.length);
     const sp = stations[k.split('|')[1]];
     const stPt = sp ? [sp.lon, sp.lat] : null;
-    const P = stPt && regions.some((r) => r.some((x) => dist(x.p, stPt) < 120)) ? stPt : mid;
+    // milieu du quai réel (OSM) s'il est connu : le train s'arrête au milieu du quai
+    const P = anchors.get(k) || (stPt && regions.some((r) => r.some((x) => dist(x.p, stPt) < 120)) ? stPt : mid);
     // point de raccord : sur la voie (à quelques mètres d'une voie OSM de la ligne :
     // les tracés non recalés en restent parfois à 5-8 m), le plus près de la gare
     const off = regions.map((r) => r.map((x) => dir(x.p, x.brg)));
@@ -333,6 +339,58 @@ function snapStations(chosen, ctx, stations) {
     snapped++;
   }
   console.log(`Raccord en gare : ${snapped} arrêts sur la voie réelle (${moved} extrémités de tronçon déplacées)`);
+}
+
+/**
+ * Quai réel de chaque arrêt (ligne, gare) : quai OSM à moins de 250 m de la gare, le long
+ * d'un tronçon de la ligne (≤ 20 m de l'axe, même orientation à 25° près). Renvoie le
+ * milieu du quai, qui devient le point d'arrêt des trains.
+ */
+function platformAnchors(chosen, platforms, stations) {
+  const C = 0.003, grid = new Map();
+  const plats = [];
+  for (const w of platforms) {
+    const pts = w.geometry.map((n) => [n.lon, n.lat]);
+    // axe du quai : les deux points les plus éloignés
+    let a = pts[0], b = pts[0], best = 0;
+    for (const p of pts) for (const q of pts) { const d = dist(p, q); if (d > best) { best = d; a = p; b = q; } }
+    if (best < 20 || best > 450) continue; // pas un quai de train
+    const c = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    const pl = { c, len: best, brg: Math.atan2(b[1] - a[1], (b[0] - a[0]) * Math.cos(rad(c[1]))), metro: w.tags.subway === 'yes' || w.tags.railway === 'platform' && /m[ée]tro/i.test(w.tags.name || '') };
+    plats.push(pl);
+    const k = Math.floor(c[0] / C) + ':' + Math.floor(c[1] / C);
+    if (!grid.has(k)) grid.set(k, []); grid.get(k).push(pl);
+  }
+  const byStation = new Map();
+  for (const g of chosen.values()) for (const st of [g.a, g.b]) {
+    const k = g.line + '|' + st;
+    if (!byStation.has(k)) byStation.set(k, []);
+    byStation.get(k).push(g.pts);
+  }
+  const anchors = new Map();
+  for (const [k, legs] of byStation) {
+    const s = stations[k.split('|')[1]];
+    if (!s) continue;
+    const cx = Math.floor(s.lon / C), cy = Math.floor(s.lat / C);
+    let best = null;
+    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const pl of grid.get(x + ':' + y) || []) {
+      const ds = dist(pl.c, [s.lon, s.lat]);
+      if (ds > 250) continue;
+      // le long d'un tronçon de la ligne, même orientation
+      let near = Infinity, segBrg = 0;
+      for (const pts of legs) for (let i = 0; i < pts.length - 1; i++) {
+        const d = segDist(pl.c, pts[i], pts[i + 1]);
+        if (d < near) { near = d; segBrg = Math.atan2(pts[i + 1][1] - pts[i][1], (pts[i + 1][0] - pts[i][0]) * Math.cos(rad(pts[i][1]))); }
+      }
+      let da = Math.abs(pl.brg - segBrg) % Math.PI; if (da > Math.PI / 2) da = Math.PI - da;
+      if (near > 20 || da > 0.44) continue;
+      const score = near * 3 + ds;
+      if (!best || score < best.score) best = { pl, score };
+    }
+    if (best) anchors.set(k, best.pl.c);
+  }
+  console.log(`Quais OSM : ${plats.length} lus, ${anchors.size} arrêts placés au milieu de leur quai`);
+  return anchors;
 }
 
 /**

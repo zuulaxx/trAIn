@@ -173,9 +173,16 @@ En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur rée
   justes ;
 - l'étiquette et la zone de clic d'une rame souterraine suivent la rame dessinée, même
   carte inclinée ;
-- **raccords en gare** : les tronçons se rejoignent sur la voie réelle, au plus près du
-  point de la gare (plus d'« éperon » vers le centre de la station, ni de rame qui pivote
-  à quai).
+- **raccords en gare** : les tronçons se rejoignent sur la voie réelle, au milieu du quai
+  réel quand OpenStreetMap le connaît (environ 600 arrêts), sinon au plus près du point
+  de la gare. Plus d'« éperon » vers le centre de la station, ni de rame qui pivote à
+  quai ; l'altitude est continue d'un tronçon à l'autre ;
+- **stations en 3D** : à chaque arrêt, deux quais le long des voies, à l'altitude de la
+  voie, aussi longs que les rames affichées (la rame s'arrête au milieu, ou au fond du
+  quai au terminus). En souterrain, la station a aussi son sol et une voûte translucide,
+  carrelée de blanc comme dans le métro. Les quais suivent le modèle le plus courant à
+  Paris (quais latéraux) : OSM donne leur emplacement, pas leur aménagement détaillé ;
+- **vue de dessus** : les rames et voies souterraines restent visibles en 2D.
 
 ### Grandes lignes : précisions
 
