@@ -16,6 +16,7 @@
  * d'instance, ce qui permet d'afficher des centaines de rames sans ralentir.
  */
 import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
+import { trackOffset, drivingSide } from './tracks.js';
 
 /* global maplibregl */
 
@@ -47,6 +48,14 @@ export const SPECS = {
 export function exaggeration(zoom) {
   const k = Math.pow(2, 17 - zoom);
   return { w: Math.min(18, Math.max(2.2, k * 2.4)), l: Math.min(7, Math.max(1.6, k * 1.1)) };
+}
+
+/** Longueur affichée des rames par mode (m), pour l'espacement entre trains. */
+export function visualLengths(zoom) {
+  const { l } = exaggeration(zoom);
+  const out = {};
+  for (const [mode, sp] of Object.entries(SPECS)) out[mode] = (sp.cars * sp.len + (sp.cars - 1) * sp.gap) * l;
+  return out;
 }
 
 // ---------------------------------------------------------------- profils
@@ -403,11 +412,12 @@ export class TrainLayer {
       color.set(line.color);
       if (selected) color.lerp(new THREE.Color('#ffffff'), 0.25);
       const head = dCenter + total / 2;
+      const sideOff = drivingSide(line, s.lon, s.lat) * trackOffset(zoom, s.lat, line.mode);
       for (let k = 0; k < spec.cars; k++) {
         const fd = head - k * (carLen + gap), bd = fd - carLen;
         const F = toLocal(...along(fd)), B = toLocal(...along(bd));
-        // chaque sens sur sa voie : décalage vers la droite du sens de marche
-        { const dx = F[0] - B[0], dy = F[1] - B[1], n = Math.hypot(dx, dy) || 1, off = spec.halfW * uw * 0.55;
+        // chaque sens sur sa voie (voies dessinées en parallèle, cf. tracks.js)
+        { const dx = F[0] - B[0], dy = F[1] - B[1], n = Math.hypot(dx, dy) || 1, off = sideOff;
           const rx = (dy / n) * off, ry = (-dx / n) * off;
           F[0] += rx; F[1] += ry; B[0] += rx; B[1] += ry; }
         const angle = Math.atan2(F[1] - B[1], F[0] - B[0]) - Math.PI / 2; // y local = avant
@@ -479,7 +489,7 @@ export function footprint(s, line, zoom) {
     F = offset([s.lon, s.lat], s.bearing || 0, total / 2); B = offset([s.lon, s.lat], s.bearing || 0, -total / 2);
   }
   const brg = bearing(B, F);
-  const off = spec.halfW * uw * 0.55; // même décalage de voie que la rame
+  const off = drivingSide(line, s.lon, s.lat) * trackOffset(zoom, s.lat, line.mode); // même voie que la rame
   F = offset(F, brg + 90, off); B = offset(B, brg + 90, off);
   return [offset(B, brg - 90, w), offset(B, brg + 90, w), offset(F, brg + 90, w), offset(F, brg - 90, w), offset(B, brg - 90, w)];
 }

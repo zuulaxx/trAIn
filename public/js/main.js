@@ -1,7 +1,8 @@
 import { Network, distance } from './network.js';
 import { LiveState, STATUS } from './live.js';
 import { vehicleIcon, arrowIcon, badgeHTML, tagIcon } from './icons.js';
-import { TrainLayer, footprint } from './models.js';
+import { TrainLayer, footprint, visualLengths } from './models.js';
+import { railOffsetExpr, RAIL_PX } from './tracks.js';
 
 /* global maplibregl */
 
@@ -78,16 +79,28 @@ function addBuildings() {
 
 function addNetworkLayers() {
   // Tracés
+  // Tracés : deux voies parallèles par ligne (une par sens), écartées à partir du
+  // zoom 12 ; les rames roulent chacune sur la sienne (voir tracks.js)
   const features = [];
   for (const line of net.lineList) {
     for (const coords of net.lineGeometries(line.id)) {
-      features.push({ type: 'Feature', properties: { line: line.id, color: line.color, mode: line.mode, sort: 100 - line.order }, geometry: { type: 'LineString', coordinates: coords } });
+      for (const side of [-1, 1]) {
+        features.push({ type: 'Feature', properties: { line: line.id, color: line.color, mode: line.mode, sort: 100 - line.order, side }, geometry: { type: 'LineString', coordinates: coords } });
+      }
     }
   }
   map.addSource('lines', { type: 'geojson', data: { type: 'FeatureCollection', features } });
-  const width = (k) => ['interpolate', ['linear'], ['zoom'], 9, ['case', ['==', ['get', 'mode'], 'metro'], 1.6 * k, 2.4 * k], 12, ['case', ['==', ['get', 'mode'], 'metro'], 3.6 * k, 4.8 * k], 15, ['case', ['==', ['get', 'mode'], 'metro'], 7 * k, 9 * k], 18, ['case', ['==', ['get', 'mode'], 'metro'], 12 * k, 14 * k]];
-  map.addLayer({ id: 'lines-casing', type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'sort'] }, paint: { 'line-color': '#ffffff', 'line-width': width(1.7), 'line-opacity': 0.9 } });
-  map.addLayer({ id: 'lines', type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'sort'] }, paint: { 'line-color': ['get', 'color'], 'line-width': width(1) } });
+  // Largeur d'une voie : plus étroite que l'écart entre les deux voies pour qu'on
+  // les distingue (liseré blanc entre elles), puis grandit avec la carte.
+  const byMode = (m, r) => ['case', ['==', ['get', 'mode'], 'metro'], m, r];
+  const grow = Math.pow(2, 22 - 17.13);
+  const width = (add) => ['interpolate', ['exponential', 2], ['zoom'],
+    9, byMode(1.6 + add * 0.5, 2.4 + add * 0.5), 12, byMode(3.6 + add, 4.8 + add),
+    14.5, byMode(RAIL_PX.metro * 1.2 + add, RAIL_PX.rer * 1.2 + add), 17.13, byMode(RAIL_PX.metro * 1.2 + add, RAIL_PX.rer * 1.2 + add),
+    22, byMode((RAIL_PX.metro * 1.2 + add) * grow, (RAIL_PX.rer * 1.2 + add) * grow)];
+  const offset = railOffsetExpr();
+  map.addLayer({ id: 'lines-casing', type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'sort'] }, paint: { 'line-color': '#ffffff', 'line-width': width(3), 'line-offset': offset, 'line-opacity': 0.9 } });
+  map.addLayer({ id: 'lines', type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'sort'] }, paint: { 'line-color': ['get', 'color'], 'line-width': width(0), 'line-offset': offset } });
 
   // Gares
   const st = Object.values(net.stations).map((s) => {
@@ -231,7 +244,7 @@ function updateVehicles(force = false) {
     const dx = (b.getEast() - b.getWest()) * 0.25, dy = (b.getNorth() - b.getSouth()) * 0.25;
     bounds = [b.getWest() - dx, b.getSouth() - dy, b.getEast() + dx, b.getNorth() + dy];
   }
-  for (const { j, s } of live.positions(now)) {
+  for (const { j, s } of live.positions(now, { len: models ? visualLengths(zoom) : null })) {
     const line = net.lines[j.line];
     if (!modes.has(line.mode)) continue;
     const isSel = selected?.type === 'vehicle' && selected.id === j.id;
@@ -385,7 +398,7 @@ function renderStation(id, now) {
       const dests = [...new Set(list.slice(0, n).map((x) => x.j.dest))].slice(0, 3);
       html += `<div class="dir"><h4><span class="arrow" aria-hidden="true">→</span> Direction ${esc(dests.join(' / '))}</h4>`;
       for (const { j, c, t } of list.slice(0, n)) {
-        const st = live.state(j, now);
+        const st = live.display(j, now);
         const at = st?.kind === 'station' && ids.includes(st.st);
         const cancelled = c.status === STATUS.CANCELLED;
         html += `<button class="dep${cancelled ? ' cancelled' : ''}" data-vehicle="${esc(j.id)}" aria-label="${esc(net.lineLabel(l))} vers ${esc(j.dest)}, ${at ? 'à quai' : 'départ à ' + fmt(t)}">
@@ -409,10 +422,11 @@ function renderVehicle(id, now) {
   const j = live?.journeys.get(id);
   if (!j) return `<div class="p-head"><h2 id="panel-title">Train arrivé</h2></div><div class="p-body"><p class="empty">Ce train a terminé son parcours ou n'est plus suivi.</p></div>`;
   const line = net.lines[j.line];
-  const s = live.state(j, now);
+  const s = live.display(j, now);
   let where = '';
   if (s) {
-    if (s.stopped) where = `<span class="tag bad">À l'arrêt / ralenti</span>`;
+    if (s.queued) where = `<span class="tag warn">Retenu derrière le train précédent</span> avant <b>${esc(net.stations[s.to].name)}</b>`;
+    else if (s.stopped) where = `<span class="tag bad">À l'arrêt / ralenti</span>`;
     else if (s.kind === 'station') where = `À quai à <b>${esc(net.stations[s.st].name)}</b>`;
     else where = `Entre <b>${esc(net.stations[s.from].name)}</b> et <b>${esc(net.stations[s.to].name)}</b>`;
   }
@@ -495,7 +509,7 @@ function showStation(id, fly = true) {
 function showVehicle(id) {
   openPanel({ type: 'vehicle', id });
   const j = live.journeys.get(id);
-  const s = j && live.state(j, nowSec());
+  const s = j && live.display(j, nowSec());
   if (s) map.flyTo({ center: [s.lon, s.lat], zoom: Math.max(map.getZoom(), 14.5), speed: 1.4 });
 }
 

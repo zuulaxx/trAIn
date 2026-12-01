@@ -13,6 +13,13 @@ import { Path, normalize } from './network.js';
 const ease = (f) => f - Math.sin(2 * Math.PI * f) / (2 * Math.PI);
 export const STATUS = { ON_TIME: 0, DELAYED: 1, CANCELLED: 2, NO_REPORT: 3, ARRIVED: 4 };
 
+// Arrêt en station (s) quand IDFM ne donne qu'une heure de passage (métro RATP :
+// arrivée = départ). Sans cela, les rames traversaient les stations sans s'arrêter.
+const DWELL = { metro: 25, rer: 40, train: 40 };
+// Longueur réelle des rames (m), pour l'espacement minimal entre deux trains
+const REAL_LEN = { metro: 90, rer: 220, train: 200 };
+const M_LAT = 111320;
+
 export class LiveState {
   constructor(net) {
     this.net = net;
@@ -46,8 +53,9 @@ export class LiveState {
       if (!calls.length) continue;
       if (id.startsWith('RATP')) {
         if (!ratp.has(line)) ratp.set(line, []);
-        for (const c of calls) if (c.D >= now - 60) ratp.get(line).push({ ...c, dest, dirRef });
+        for (const c of calls) if (c.D >= now - 90) ratp.get(line).push({ ...c, dest, dirRef });
       } else {
+        for (let k = 1; k < calls.length - 1; k++) this.addDwell(line, calls[k]);
         list.push({ id, line, dest, mission, dirRef, calls });
       }
     }
@@ -89,6 +97,20 @@ export class LiveState {
     for (const [id, m] of this.memo) if (!next.has(id) && m.seen < t0 - 900) this.memo.delete(id);
   }
 
+  /**
+   * Heure de passage unique (arrivée = départ) : on lui donne une durée d'arrêt
+   * réaliste, centrée sur l'heure annoncée. L'heure annoncée est gardée (T) pour
+   * l'affichage des prochains passages.
+   */
+  addDwell(line, c) {
+    if (c.D - c.A >= 5) return;
+    const mode = this.net.lines[line].mode;
+    const w = DWELL[mode] + (mode === 'metro' && this.net.stations[c.st].lines.length >= 3 ? 10 : 0);
+    c.T = c.A;
+    c.A = c.T - Math.round(w * 0.4);
+    c.D = c.T + Math.round(w * 0.6);
+  }
+
   /** Gares d'une ligne correspondant à un nom de destination. */
   destStations(line, dest) {
     const key = line + '|' + dest;
@@ -98,7 +120,8 @@ export class LiveState {
     const set = new Set();
     for (const p of this.net.byLine[line] || []) for (const s of p.st) {
       const k = this.net.stations[s].key;
-      if (k === n || k.startsWith(n) || n.startsWith(k)) set.add(s);
+      // ex. « Créteil-Pointe du Lac » (destination) = « Pointe du Lac » (gare)
+      if (k === n || k.startsWith(n) || n.startsWith(k) || (k.length >= 6 && n.includes(k))) set.add(s);
     }
     this._dest.set(key, set);
     return set;
@@ -142,23 +165,37 @@ export class LiveState {
       if (!byStation.has(k)) byStation.set(k, []);
       byStation.get(k).push(c);
     }
+    // Liens possibles vers la gare suivante (ou la suivante +1 si un passage
+    // manque dans les données), notés par l'écart à l'heure attendue.
     const pairs = [];
     for (const c of calls) {
       const r = c.route;
-      if (!r || r.i >= r.p.st.length - 1) continue;
-      const nextSt = r.p.st[r.i + 1];
-      const run = r.p.run[r.i];
-      const expected = c.D + run + 15;
-      for (const n of byStation.get(nextSt + '|' + normalize(c.dest)) || []) {
-        const dt = n.A - c.D;
-        if (dt < run * 0.5 || dt > run * 2 + 120) continue;
-        pairs.push({ a: c, b: n, err: Math.abs(n.A - expected) });
+      if (!r) continue;
+      let run = 0;
+      for (let s = 1; s <= 2 && r.i + s < r.p.st.length; s++) {
+        run += r.p.run[r.i + s - 1] + (s > 1 ? 20 : 0);
+        const nextSt = r.p.st[r.i + s];
+        const expected = c.D + run + 15;
+        for (const n of byStation.get(nextSt + '|' + normalize(c.dest)) || []) {
+          const dt = n.A - c.D;
+          // les heures RATP sont bruitées (± 1 min) : tolérance large
+          if (dt < -20 || dt > run * 2 + 120) continue;
+          pairs.push({ a: c, b: n, run, key: c.st + '>' + nextSt + '|' + c.dest, err: Math.abs(n.A - expected) + (s - 1) * 45 });
+        }
       }
     }
     pairs.sort((x, y) => x.err - y.err);
-    for (const { a, b } of pairs) {
+    // Pas de dépassement sur une ligne de métro : deux liens entre les mêmes gares
+    // ne peuvent pas se croiser (le 1er train en A est le 1er train en B).
+    const accepted = new Map();
+    for (const pr of pairs) {
+      const { a, b } = pr;
       if (a.next || b.prev) continue;
-      a.next = b; b.prev = a;
+      const acc = accepted.get(pr.key) || [];
+      if (acc.some((q) => (q.a.A - a.A) * (q.b.A - b.A) < 0)) continue;
+      acc.push(pr);
+      accepted.set(pr.key, acc);
+      a.next = b; a.run = pr.run; b.prev = a;
     }
     const out = [];
     const prevChains = this._ratpChains?.get(line) || [];
@@ -168,6 +205,21 @@ export class LiveState {
       const seq = [];
       for (let x = c; x; x = x.next) seq.push(x);
       chains.push(seq);
+    }
+    // Doublons : deux « rames » à moins de 50 s d'écart dans la même station sont
+    // physiquement impossibles (intervalle minimal du métro) : c'est la même rame
+    // publiée deux fois avec des heures un peu différentes. On garde la plus complète.
+    chains.sort((x, y) => y.length - x.length);
+    const taken = new Map();
+    for (let ci = 0; ci < chains.length; ci++) {
+      const seq = chains[ci];
+      const clash = seq.filter((c) => (taken.get(c.st + '|' + normalize(c.dest)) || []).some((t) => Math.abs(t - c.A) < 50)).length;
+      if (clash && clash * 2 >= seq.length) { chains.splice(ci--, 1); continue; }
+      for (const c of seq) {
+        const k = c.st + '|' + normalize(c.dest);
+        if (!taken.has(k)) taken.set(k, []);
+        taken.get(k).push(c.A);
+      }
     }
     // identifiants stables d'une mise à jour à l'autre (pour suivre une rame)
     const used = new Set();
@@ -184,10 +236,17 @@ export class LiveState {
       used.add(id);
       const dest = seq[seq.length - 1].dest;
       const first = seq[0];
-      const j = {
-        id, line, dest, mission: '', dirRef: first.dirRef, virtual: true,
-        calls: seq.map(({ st, A, D, status, quai, aA, aD }) => ({ st, A, D, status, quai, aA, aD })),
-      };
+      const jc = seq.map(({ st, A, D, status, quai, aA, aD }) => ({ st, A, D, status, quai, aA, aD }));
+      for (let k = 0; k < jc.length; k++) {
+        this.addDwell(line, jc[k]);
+        // heures incohérentes (bruit) : une rame met au moins la moitié du temps
+        // de parcours habituel pour rejoindre la gare suivante
+        if (k > 0) {
+          const minA = jc[k - 1].D + 0.5 * (seq[k - 1].run || 40);
+          if (jc[k].A < minA) { const sh = minA - jc[k].A; jc[k].A += sh; jc[k].D += sh; if (jc[k].T != null) jc[k].T += sh; }
+        }
+      }
+      const j = { id, line, dest, mission: '', dirRef: first.dirRef, virtual: true, calls: jc };
       if (first.route) {
         j.dir = first.route.p.dir;
         if (first.route.i > 0) {
@@ -230,11 +289,13 @@ export class LiveState {
         if (wait <= j.pre.run) {
           return { kind: 'moving', from: j.pre.st, to: first.st, f: ease(1 - wait / j.pre.run), path: this.prePath(j), next: 0 };
         }
-        if (wait <= j.pre.run + 150) return { kind: 'station', st: j.pre.st, next: 0, ...this.onTrack(j, j.pre.st, null, true) };
+        // à quai à la gare précédente le temps d'un arrêt, pas davantage : au-delà,
+        // la rame est plus loin en amont (on ne la fait pas stationner à tort)
+        if (wait <= j.pre.run + DWELL[this.net.lines[j.line].mode] + 10) return { kind: 'station', st: j.pre.st, next: 0, ...this.onTrack(j, j.pre.st, null, true) };
         return null;
       }
       // Départ du terminus : affiché à quai 3 min avant
-      if (first.D - now <= 180) return { kind: 'station', st: first.st, idx: 0, next: 0, ...this.onTrack(j, first.st, 0) };
+      if (first.D - now <= 180) return { kind: 'station', st: first.st, idx: 0, next: 0, origin: true, ...this.onTrack(j, first.st, 0) };
       return null;
     }
     for (let k = 0; k < r.length; k++) {
@@ -353,14 +414,149 @@ export class LiveState {
     return c.A - c.aA;
   }
 
-  positions(now) {
-    const out = [];
+  /**
+   * Positions de tous les trains à l'instant `now`.
+   * opts.len : longueur affichée des rames par mode (m) — les maquettes 3D sont
+   * grossies : l'espacement minimal en tient compte pour qu'elles ne se
+   * chevauchent pas.
+   */
+  positions(now, opts) {
+    if (opts) this._opts = opts;
+    else opts = this._opts || {};
+    const key = now + '|' + JSON.stringify(opts.len || null);
+    if (this._pos?.key === key) return this._pos.list;
+    let list = [];
     for (const j of this.journeys.values()) {
       if (j.cancelled) continue;
       const s = this.state(j, now);
-      if (s) out.push({ j, s });
+      if (s) list.push({ j, s });
     }
-    return out;
+    // Terminus : une seule rame à quai par sens (la prochaine à partir)
+    const origin = new Map();
+    for (const x of list) {
+      if (!x.s.origin) continue;
+      const k = x.j.line + '|' + x.s.st + '|' + x.j.dir;
+      const o = origin.get(k);
+      if (!o || x.j.route[0].D < o.j.route[0].D) origin.set(k, x);
+    }
+    list = list.filter((x) => !x.s.origin || origin.get(x.j.line + '|' + x.s.st + '|' + x.j.dir) === x);
+    // Rame arrivée au terminus : c'est souvent elle qui repart ; si une rame est
+    // déjà affichée au départ de cette gare, on ne la montre pas deux fois.
+    const departing = new Set(list.filter((x) => x.s.kind === 'station' && (x.s.origin || (x.s.idx === 0 && !x.j.pre))).map((x) => x.j.line + '|' + x.s.st));
+    list = list.filter((x) => !x.s.terminus || !departing.has(x.j.line + '|' + x.s.st));
+    this.separate(list, now, opts.len);
+    this._pos = { key, now, list, byId: new Map(list.map((x) => [x.j.id, x.s])) };
+    return list;
+  }
+
+  /** Position affichée d'une course (après espacement), comme sur la carte. */
+  display(j, now) {
+    if (!this._pos || Math.abs(this._pos.now - now) > 2) this.positions(now);
+    return this._pos.byId.get(j.id) || null;
+  }
+
+  /**
+   * Deux trains ne peuvent pas occuper la même voie au même endroit : le train
+   * qui suit est retenu derrière celui qui le précède (comme par la signalisation),
+   * en particulier avant une station déjà occupée.
+   */
+  separate(list, now, visLen) {
+    const lenOf = (x) => {
+      const mode = this.net.lines[x.j.line].mode;
+      return Math.max(REAL_LEN[mode], visLen?.[mode] || 0);
+    };
+    const CELL = 0.005;
+    for (let iter = 0; iter < 4; iter++) {
+      const grid = new Map();
+      for (const x of list) {
+        const k = Math.floor(x.s.lon / CELL) + ':' + Math.floor(x.s.lat / CELL);
+        if (!grid.has(k)) grid.set(k, []);
+        grid.get(k).push(x);
+      }
+      let moved = false;
+      for (const a of list) {
+        const cx = Math.floor(a.s.lon / CELL), cy = Math.floor(a.s.lat / CELL);
+        for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gy = cy - 1; gy <= cy + 1; gy++) {
+          for (const b of grid.get(gx + ':' + gy) || []) {
+            if (b === a || a.j.id > b.j.id) continue;
+            let db = Math.abs(a.s.bearing - b.s.bearing) % 360;
+            if (db > 180) db = 360 - db;
+            if (db > 40) continue; // sens opposés : voies différentes
+            const k = Math.cos((a.s.lat * Math.PI) / 180);
+            const dx = (b.s.lon - a.s.lon) * M_LAT * k, dy = (b.s.lat - a.s.lat) * M_LAT;
+            const br = (a.s.bearing * Math.PI) / 180, hx = Math.sin(br), hy = Math.cos(br);
+            const lon = dx * hx + dy * hy, lat = Math.abs(dx * hy - dy * hx);
+            if (lat > 7) continue; // voies parallèles distinctes
+            const gap = (lenOf(a) + lenOf(b)) / 2 + 20;
+            if (Math.abs(lon) >= gap) continue;
+            // le suivant : celui qui est derrière ; à égalité, celui qui arrive le plus tard
+            let follower;
+            if (Math.abs(lon) > 8) follower = lon > 0 ? a : b;
+            else follower = this.nextTime(a.j, a.s) > this.nextTime(b.j, b.s) ? a : b;
+            const leader = follower === a ? b : a;
+            if (this.moveBack(follower, gap - Math.abs(lon), leader)) moved = true;
+            // rame en attente au terminus derrière une autre : elle patiente sur une
+            // autre voie ou en arrière-gare, on ne la superpose pas
+            else if (follower.s.kind === 'station' && (follower.s.origin || follower.s.idx === 0)) follower.hidden = true;
+          }
+        }
+      }
+      if (!moved) break;
+    }
+    for (let i = list.length - 1; i >= 0; i--) if (list[i].hidden) list.splice(i, 1);
+  }
+
+  nextTime(j, s) {
+    const c = j.route[s.kind === 'station' && !s.origin ? s.idx ?? 0 : s.next ?? 0];
+    return c ? c.A : Infinity;
+  }
+
+  /** Trajet qui arrive à la gare d'indice k de la course (tronçon précédent). */
+  incoming(j, k) {
+    if (k > 0 && j.legs[k - 1]) return { path: this.legPath(j, j.legs[k - 1]), from: j.route[k - 1].st, to: j.route[k].st };
+    if (k === 0 && j.pre) return { path: this.prePath(j), from: j.pre.st, to: j.route[0].st };
+    if (k === -1 && j.pre && j.pre.i > 0) {
+      const { p, i } = j.pre;
+      j.pre.inPath ||= this.net.patternPath(p, i - 1, i);
+      return { path: j.pre.inPath, from: p.st[i - 1], to: p.st[i] };
+    }
+    return null;
+  }
+
+  /** Recule un train de `delta` mètres le long de sa voie. */
+  moveBack(x, delta, leader) {
+    const s = x.s, j = x.j;
+    if (!s.path || delta < 1) return false;
+    // tronçons parcourus à rebours : [chemin, distance de départ, gares]
+    const segs = [];
+    if (s.kind === 'moving') {
+      segs.push({ path: s.path, d: s.f * s.path.length, from: s.from, to: s.to });
+      const inc = this.incoming(j, (s.next ?? 0) - 1);
+      if (inc) segs.push({ ...inc, d: inc.path.length });
+    } else if (s.f === 1) {
+      segs.push({ path: s.path, d: s.path.length, from: null, to: s.st });
+    } else {
+      const inc = s.origin ? null : s.idx != null ? this.incoming(j, s.idx) : this.incoming(j, -1);
+      if (inc) segs.push({ ...inc, d: inc.path.length });
+      else segs.push({ path: s.path, d: 0, from: s.st, to: null }); // terminus : rien en amont
+    }
+    let rest = delta, seg = segs[0], d = seg.d;
+    for (let i = 0; i < segs.length; i++) {
+      seg = segs[i];
+      d = seg.d - rest;
+      if (d >= 0 || i === segs.length - 1) break;
+      rest = -d;
+    }
+    d = Math.max(0, d);
+    if (seg === segs[0] && Math.abs(d - seg.d) < 1) return false; // déjà au bout
+    const p = seg.path.at(d);
+    x.s = {
+      ...s, kind: 'moving', from: seg.from ?? s.from ?? s.st, to: seg.to ?? s.to ?? s.st,
+      path: seg.path, f: seg.path.length ? d / seg.path.length : 0,
+      lon: p.lon, lat: p.lat, bearing: p.bearing, queued: true, behind: leader.j.id,
+      stopped: s.stopped || (s.kind === 'station'),
+    };
+    return true;
   }
 
   /**
@@ -371,21 +567,30 @@ export class LiveState {
     const set = new Set(stationIds);
     const groups = new Map();
     for (const j of this.journeys.values()) {
+      const s = this.display(j, now);
       for (let k = 0; k < j.calls.length; k++) {
         const c = j.calls[k];
         if (!set.has(c.st)) continue;
         const isLast = k === j.calls.length - 1;
         if (isLast && (j.calls.length > 1 || j.pre)) break; // terminus : pas un départ
-        if (c.D < now - 20) break;
+        // Le train est-il déjà passé ? On se fie à sa position (à quai, en approche…)
+        // plutôt qu'à l'heure seule : les données IDFM ont 1 à 3 min de décalage et
+        // un train annoncé « parti » peut encore être à quai.
+        const ri = j.route.indexOf(c);
+        const atPlatform = !!s && s.kind === 'station' && !s.origin && s.idx === ri && ri >= 0;
+        const before = !!s && ri >= 0 && (atPlatform || (s.origin && ri === 0) || (s.next ?? 0) <= ri);
+        if (!before && c.D < now - 20) break;
+        if (before && c.D < now - 240) break;
         const key = j.line;
         if (!groups.has(key)) groups.set(key, new Map());
         const g = groups.get(key);
         if (!g.has(j.dir)) g.set(j.dir, []);
-        g.get(j.dir).push({ j, c, t: c.D });
+        // heure affichée : heure annoncée par IDFM (arrivée de la rame à quai)
+        g.get(j.dir).push({ j, c, t: c.T ?? c.D, atPlatform });
         break;
       }
     }
-    for (const g of groups.values()) for (const list of g.values()) list.sort((a, b) => a.t - b.t);
+    for (const g of groups.values()) for (const list of g.values()) list.sort((a, b) => (b.atPlatform - a.atPlatform) || a.t - b.t);
     return groups;
   }
 }

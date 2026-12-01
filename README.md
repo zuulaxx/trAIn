@@ -46,6 +46,21 @@ freinage.
 - Les horaires affichés sont **exactement ceux d'IDFM**. L'heure du site est synchronisée
   sur celle du serveur, ce qui évite un décalage dû à une horloge de téléphone mal réglée.
   L'âge des données est toujours visible en haut à droite.
+- **Arrêts en station** : pour le métro, IDFM ne donne qu'une heure de passage par station
+  (arrivée = départ). L'application y ajoute une durée d'arrêt réaliste (25 s, 35 s dans les
+  grandes correspondances ; 40 s pour le RER et le Transilien), centrée sur l'heure annoncée.
+  Une rame encore à quai reste listée « À quai » dans les prochains passages, même si
+  l'heure annoncée est dépassée de quelques secondes.
+- **Pas de superposition** : deux trains ne peuvent pas occuper le même endroit d'une voie.
+  Si les heures annoncées le laissent croire (données bruitées), le train suivant est retenu
+  derrière le précédent, avant la station, comme le ferait la signalisation.
+- **Deux voies par ligne** : chaque ligne est dessinée avec ses deux voies parallèles, une
+  par sens. Les rames roulent à droite sur le réseau RATP (métro, RER A et B dans Paris) et
+  à gauche sur le réseau SNCF, comme dans la réalité. L'écart entre les voies est grossi
+  comme les rames, pour que deux trains qui se croisent restent bien distincts.
+- **Limite** : les données IDFM sont des prévisions mises à jour toutes les 1 à 2 minutes
+  environ, avec 1 à 2 minutes de décalage. Le site ne peut donc pas suivre un arrêt ou un
+  ralentissement à la seconde près comme le ferait un traceur GPS.
 
 ### Quota de l'API PRIM
 
