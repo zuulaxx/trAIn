@@ -2,7 +2,11 @@ name: Mise à jour du réseau (GTFS IDFM et grandes lignes SNCF)
 
 on:
   schedule:
-    - cron: '17 4 * * 1' # chaque lundi vers 5h17 (heure de Paris)
+    # Chaque jour à 5h00, heure de Paris. GitHub ne connaît que l'heure UTC :
+    # 3h00 UTC en heure d'été, 4h00 UTC en heure d'hiver. Les deux horaires sont
+    # programmés et la première étape ne garde que celui qui tombe à 5h à Paris.
+    - cron: '0 3 * * *'
+    - cron: '0 4 * * *'
   workflow_dispatch:
 
 permissions:
@@ -12,14 +16,28 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: 5h00 à Paris ?
+        id: when
+        run: |
+          off=$(TZ=Europe/Paris date +%z) # +0200 en été, +0100 en hiver
+          case "${{ github.event_name }}|${{ github.event.schedule }}|$off" in
+            workflow_dispatch*|"schedule|0 3 * * *|+0200"|"schedule|0 4 * * *|+0100") echo "run=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Pas 5h00 à Paris (décalage $off) : rien à faire" ;;
+          esac
+      - if: steps.when.outputs.run == 'true'
+        uses: actions/checkout@v4
+      - if: steps.when.outputs.run == 'true'
+        uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm run build:data
-      - run: npm run build:france
-      - run: npm test
+      - if: steps.when.outputs.run == 'true'
+        run: npm run build:data
+      - if: steps.when.outputs.run == 'true'
+        run: npm run build:france
+      - if: steps.when.outputs.run == 'true'
+        run: npm test
       - name: Commit si le réseau a changé
+        if: steps.when.outputs.run == 'true'
         run: |
           if git diff --quiet -- public/data/network.json public/data/france.json data/sncf-horaires.json; then echo "Pas de changement"; exit 0; fi
           git config user.name "github-actions[bot]"

@@ -453,7 +453,9 @@ async function main() {
     lgvFlags.push(c.len[1] > (c.len[0] + c.len[2]) ? 1 : 0);
   }
 
-  const site = { generated: new Date().toISOString().slice(0, 10), stations, chains, lgv: lgvFlags, segs };
+  // « generated » = version du GTFS SNCF (et non la date du jour) : sans nouvelles
+  // données, les fichiers produits sont identiques et la mise à jour quotidienne ne commite rien.
+  const site = { generated: tt.feed.feed_version || tt.start, stations, chains, lgv: lgvFlags, segs };
   fs.writeFileSync(OUT_SITE, JSON.stringify(site));
   console.log(`→ ${path.relative(ROOT, OUT_SITE)} (${Math.round(fs.statSync(OUT_SITE).size / 1024)} Ko)`);
 

@@ -254,7 +254,9 @@ npm run build:france
 ```
 
 Le workflow GitHub `.github/workflows/update-network.yml` régénère ces fichiers chaque
-lundi et les commite s'ils ont changé (nouvelles gares, nouveaux horaires…).
+jour à 5h00 (heure de Paris) et les commite s'ils ont changé (nouvelles gares, nouveaux
+horaires, trains ajoutés ou supprimés…). Le temps réel (retards, voies, suppressions) ne
+dépend pas de cette mise à jour : il est récupéré toutes les ≈ 95 s.
 
 ## Structure
 
