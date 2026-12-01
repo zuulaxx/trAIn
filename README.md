@@ -88,11 +88,9 @@ reste secrète côté serveur.
 > Le traitement du flux IDFM demande ≈ 0,5 s de calcul à chaque appel. Il faut donc
 > l'offre **Workers Paid** (5 $/mois) : l'offre gratuite est limitée à 10 ms par exécution.
 
-1. Créez l'espace de stockage KV et copiez l'`id` affiché dans `wrangler.toml` :
-
-   ```bash
-   npx wrangler kv namespace create LIVE
-   ```
+1. L'espace de stockage KV (`LIVE`) est **créé automatiquement** au premier déploiement :
+   il n'y a rien à faire. Le nom du Worker (`name` dans `wrangler.toml`, actuellement `train`)
+   doit correspondre à celui du Worker sur Cloudflare.
 
 2. Enregistrez la clé PRIM comme secret :
 

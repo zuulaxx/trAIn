@@ -1,4 +1,4 @@
-name = "train-idf"
+name = "train"
 main = "worker/index.mjs"
 compatibility_date = "2025-06-01"
 
@@ -14,8 +14,7 @@ binding = "ASSETS"
 [triggers]
 crons = ["* * * * *"]
 
-# Créer l'espace KV avec :  npx wrangler kv namespace create LIVE
-# puis remplacer l'id ci-dessous par celui affiché.
+# Stockage des données temps réel. Sans « id », wrangler crée automatiquement
+# l'espace KV au premier déploiement et le réutilise ensuite.
 [[kv_namespaces]]
 binding = "LIVE"
-id = "REMPLACER_PAR_ID_KV"
