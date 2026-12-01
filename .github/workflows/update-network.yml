@@ -1,0 +1,28 @@
+name: Mise à jour du réseau (GTFS IDFM)
+
+on:
+  schedule:
+    - cron: '17 4 * * 1' # chaque lundi vers 5h17 (heure de Paris)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm run build:data
+      - run: npm test
+      - name: Commit si le réseau a changé
+        run: |
+          if git diff --quiet -- public/data/network.json; then echo "Pas de changement"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/network.json
+          git commit -m "Mise à jour automatique du réseau (GTFS IDFM)"
+          git push
