@@ -129,6 +129,32 @@ export function motion(t, T, ta) {
 }
 
 // ---------------------------------------------------------------- moteur
+/**
+ * Heures temps réel cohérentes avec le retard. La SNCF publie souvent un départ « à
+ * l'heure » (ou un petit retard) alors que l'arrêt suivant est annoncé en retard de
+ * plusieurs minutes : le train était affiché parti à l'heure, roulant au ralenti, donc
+ * en avance sur sa position réelle (il est en fait parti en retard).
+ *  - un arrêt sans heure estimée garde le retard de l'arrêt précédent ;
+ *  - entre deux arrêts, un train ne roule pas beaucoup plus lentement que prévu (5 % du
+ *    temps de parcours, 1 min au moins) : le retard supplémentaire est reporté sur le
+ *    départ, qui a donc eu lieu plus tard.
+ */
+export function coherentTimes(stops) {
+  let delay = 0;
+  for (const s of stops) {
+    if (s.rt) delay = Math.max(s.D - s.aD, s.A - s.aA, 0) || 0;
+    else if (delay > 0) { s.A = s.aA + delay; s.D = Math.max(s.aD + delay, s.A); }
+  }
+  for (let k = stops.length - 2; k >= 0; k--) {
+    const c = stops[k], n = stops[k + 1];
+    if (c.x || n.x) continue;
+    const run = n.aA - c.aD;
+    if (!(run > 0)) continue;
+    const maxRun = run + Math.max(60, run * 0.05);
+    if (n.A - c.D > maxRun) c.D = Math.max(c.A, n.A - maxRun);
+  }
+}
+
 export class Mainline {
   constructor(geo) {
     this.geo = geo;
@@ -206,10 +232,12 @@ export class Mainline {
         const s = { st, aA: abs(aA ?? aD), aD: abs(aD ?? aA), qA, qD, x: !!(f & 1), extra: !!(f & 2) };
         s.A = abs(eA) ?? s.aA;
         s.D = abs(eD) ?? s.aD;
+        s.rt = eA != null || eD != null;
         if (s.D < s.A) s.D = s.A;
         stops.push(s);
       }
       if (stops.length < 2) continue;
+      coherentTimes(stops);
       const tr = {
         id, num, cat, route: ri >= 0 ? data.routes[ri] : null, stops,
         cancelled: !!(flags & 1), rt: !!(flags & 2), added: !!(flags & 4), rec: rec == null ? null : t0 + rec, cp: cp || [],
