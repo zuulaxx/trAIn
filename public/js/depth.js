@@ -16,7 +16,7 @@
  */
 import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
 import { RAIL_PX } from './tracks.js';
-import { distance } from './network.js';
+import { StationLayer } from './stations3d.js';
 
 /* global maplibregl */
 
@@ -58,44 +58,6 @@ void main() {
   gl_FragColor = vec4(vColor, uAlpha * (0.06 + 0.94 * vT * vT));
 }`;
 
-// ---------------------------------------------------------------- stations
-const VERT_ST = `
-attribute vec2 aT;      // axe du quai (unitaire)
-attribute vec2 aNrm;    // normale à l'axe
-attribute float aU;     // position le long du quai : -1..1 (centré sur l'arrêt), 0..2 (terminus)
-attribute float aS;     // facteur latéral (±1 quais, cos θ pour la voûte)
-attribute float aM;     // distance réelle au-delà de l'axe de la voie (m, × uW)
-attribute float aH;     // hauteur réelle au-dessus du rail (m, × uW)
-attribute float aZ;     // altitude de la voie (m)
-attribute float aPx;    // demi-écart des voies (px)
-attribute float aMode;  // 0 métro, 1 RER, 2 train
-attribute vec4 aCol;
-uniform float uK, uZ, uW;
-uniform vec3 uHalfLen;  // demi-longueur des rames affichées, par mode
-varying vec4 vColor;
-void main() {
-  float hl = aMode < 0.5 ? uHalfLen.x : (aMode < 1.5 ? uHalfLen.y : uHalfLen.z);
-  vec2 xy = position.xy + aT * (aU * hl) + aNrm * (aS * (aPx * uK + aM * uW));
-  vColor = aCol;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(xy, aZ * uZ + aH * uW, 1.0);
-}`;
-const FRAG_ST = `
-varying vec4 vColor;
-void main() { gl_FragColor = vColor; }`;
-
-// Dimensions réelles (m) : quais latéraux comme dans la plupart des stations parisiennes
-const ST = {
-  metro: { gap: 0.35, halfW: 1.22, width: 3.4, h: 1.0, vault: 5.6 },
-  rer: { gap: 0.35, halfW: 1.45, width: 5, h: 0.92, vault: 7.2 },
-  train: { gap: 0.35, halfW: 1.45, width: 5, h: 0.92, vault: 7.2 },
-};
-const MODE_IDX = { metro: 0, rer: 1, train: 2 };
-const rgba = (hex, a = 1) => { const c = new THREE.Color().setStyle(hex, THREE.LinearSRGBColorSpace); return [c.r, c.g, c.b, a]; };
-const COL = {
-  top: rgba('#ebe8e1'), edge: rgba('#f2d64b'), side: rgba('#b4b0a7'), end: rgba('#c9c5bc'),
-  floor: rgba('#5b6068'), vault: rgba('#f3efe6', 0.2), ring: rgba('#d8d2c4', 0.6),
-};
-
 export class TrackDepth {
   /**
    * @param {import('./network.js').Network} net
@@ -117,104 +79,10 @@ export class TrackDepth {
       uniforms: { ...this.uniforms, uAlpha: { value: 0.16 } } });
     // les uniformes partagés (uK, uZ) sont les mêmes objets dans les trois matériaux
     for (const m of [this.matCasing, this.matRail, this.matCurtain]) { m.uniforms.uK = this.uniforms.uK; m.uniforms.uZ = this.uniforms.uZ; }
-    this.uniforms.uW = { value: 2.2 };
-    this.uniforms.uHalfLen = { value: new THREE.Vector3(40, 60, 60) };
-    const stU = { uK: this.uniforms.uK, uZ: this.uniforms.uZ, uW: this.uniforms.uW, uHalfLen: this.uniforms.uHalfLen };
-    this.matStation = new THREE.ShaderMaterial({ vertexShader: VERT_ST, fragmentShader: FRAG_ST, side: THREE.DoubleSide, uniforms: stU });
-    this.matVault = new THREE.ShaderMaterial({ vertexShader: VERT_ST, fragmentShader: FRAG_ST, side: THREE.DoubleSide, transparent: true, depthWrite: false, uniforms: stU });
     this.byLine = new Map();
-    for (const line of net.lineList) { this.buildLine(line); this.buildStations(line); }
-  }
-
-  /**
-   * Arrêts d'une ligne : point d'arrêt sur la voie (milieu du quai réel quand OSM le
-   * connaît, voir scripts/fix-osm.mjs), axe du quai, terminus ou non.
-   */
-  stops(line) {
-    const net = this.net, out = new Map();
-    const tangent = (pts) => { let i = 1; while (i < pts.length - 1 && distance(pts[0], pts[i]) < 20) i++; return pts[i] ? [pts[0], pts[i]] : null; };
-    for (const p of net.byLine[line.id] || []) {
-      const n = p.st.length;
-      for (let k = 0; k < n; k++) {
-        const fwd = k < n - 1 ? net.legPoints(p, k) : null;
-        const back = k > 0 ? [...net.legPoints(p, k - 1)].reverse() : null;
-        const ref = fwd || back;
-        if (!ref || ref.length < 2) continue;
-        const t = tangent(ref);
-        if (!t) continue;
-        const cur = out.get(p.st[k]);
-        const inner = k > 0 && k < n - 1;
-        if (!cur) out.set(p.st[k], { st: p.st[k], J: ref[0], t, inner });
-        else if (inner && !cur.inner) out.set(p.st[k], { st: p.st[k], J: ref[0], t, inner }); // gare intermédiaire d'au moins une mission
-      }
-    }
-    return [...out.values()];
-  }
-
-  /**
-   * Stations en 3D, à l'altitude de la voie : deux quais le long des voies (aussi longs
-   * que les rames affichées, qui s'y arrêtent au milieu, ou au fond au terminus) et, en
-   * souterrain, le sol et une voûte translucide carrelée de blanc comme dans le métro.
-   */
-  buildStations(line) {
-    const mode = MODE_IDX[line.mode] ?? 1, d = ST[line.mode] || ST.rer, px = RAIL_PX[line.mode] ?? RAIL_PX.rer;
-    const O = { P: [], T: [], N: [], U: [], S: [], M: [], H: [], Z: [], X: [], D: [], C: [], I: [] };
-    const V = { P: [], T: [], N: [], U: [], S: [], M: [], H: [], Z: [], X: [], D: [], C: [], I: [] };
-    let count = 0;
-    for (const stop of this.stops(line)) {
-      const z = this.net.elevAt(line.id, stop.J[0], stop.J[1]);
-      const C = this.toLocal(stop.J), B = this.toLocal(stop.t[1]);
-      const T = norm([B[0] - C[0], B[1] - C[1]]), N = [T[1], -T[0]];
-      const [u0, u1] = stop.inner ? [-1, 1] : [0, 2];
-      const v = (Bf, u, sgn, m, h, col) => { Bf.P.push(C[0], C[1], 0); Bf.T.push(...T); Bf.N.push(...N); Bf.U.push(u); Bf.S.push(sgn); Bf.M.push(m); Bf.H.push(h); Bf.Z.push(z); Bf.X.push(px); Bf.D.push(mode); Bf.C.push(...col); return Bf.P.length / 3 - 1; };
-      const quad = (Bf, a, b, c, e) => Bf.I.push(a, b, c, a, c, e);
-      const m0 = d.halfW + d.gap, m1 = m0 + d.width;
-      // quais (de chaque côté des deux voies)
-      for (const sgn of [-1, 1]) {
-        const face = (pts, col) => { const ids = pts.map(([u, m, h]) => v(O, u, sgn, m, h, col)); quad(O, ids[0], ids[1], ids[2], ids[3]); };
-        face([[u0, m0, d.h], [u1, m0, d.h], [u1, m1, d.h], [u0, m1, d.h]], COL.top);
-        face([[u0, m0, d.h + 0.01], [u1, m0, d.h + 0.01], [u1, m0 + 0.5, d.h + 0.01], [u0, m0 + 0.5, d.h + 0.01]], COL.edge); // bande d'éveil
-        face([[u0, m0, 0], [u1, m0, 0], [u1, m0, d.h], [u0, m0, d.h]], COL.side);
-        face([[u0, m0, 0], [u0, m1, 0], [u0, m1, d.h], [u0, m0, d.h]], COL.end);
-        face([[u1, m0, 0], [u1, m1, 0], [u1, m1, d.h], [u1, m0, d.h]], COL.end);
-      }
-      if (z <= -3) {
-        // sol de la station, sous les voies
-        const f = [[u0, -1], [u1, -1], [u1, 1], [u0, 1]].map(([u, sgn]) => v(O, u, sgn, m1 + 0.4, -0.2, COL.floor));
-        quad(O, f[0], f[1], f[2], f[3]);
-        // voûte : demi-ellipse au-dessus des quais, plus deux arcs marqués aux extrémités
-        const STEPS = 14, arc = (ua, ub, col) => {
-          let prev = null;
-          for (let i = 0; i <= STEPS; i++) {
-            const th = (Math.PI * i) / STEPS, sgnc = Math.cos(th), h = d.vault * Math.pow(Math.sin(th), 0.55);
-            const a = v(V, ua, sgnc, m1 + 0.4, h, col), b = v(V, ub, sgnc, m1 + 0.4, h, col);
-            if (prev) quad(V, prev[0], prev[1], b, a);
-            prev = [a, b];
-          }
-        };
-        arc(u0, u1, COL.vault);
-        arc(u0, u0 + 0.03, COL.ring);
-        arc(u1 - 0.03, u1, COL.ring);
-      }
-      count++;
-    }
-    if (!count) return;
-    const geo = (Bf) => {
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.Float32BufferAttribute(Bf.P, 3));
-      g.setAttribute('aT', new THREE.Float32BufferAttribute(Bf.T, 2));
-      g.setAttribute('aNrm', new THREE.Float32BufferAttribute(Bf.N, 2));
-      for (const [k, name] of [['U', 'aU'], ['S', 'aS'], ['M', 'aM'], ['H', 'aH'], ['Z', 'aZ'], ['X', 'aPx'], ['D', 'aMode']]) g.setAttribute(name, new THREE.Float32BufferAttribute(Bf[k], 1));
-      g.setAttribute('aCol', new THREE.Float32BufferAttribute(Bf.C, 4));
-      g.setIndex(Bf.I);
-      return g;
-    };
-    const set = this.byLine.get(line.id)?.set || [];
-    const solid = new THREE.Mesh(geo(O), this.matStation); solid.renderOrder = 0;
-    set.push(solid);
-    if (V.I.length) { const vault = new THREE.Mesh(geo(V), this.matVault); vault.renderOrder = 6; set.push(vault); }
-    for (const m of set.slice(-2)) { m.frustumCulled = false; if (!m.parent) this.group.add(m); }
-    if (!this.byLine.has(line.id)) this.byLine.set(line.id, { line, set });
+    for (const line of net.lineList) this.buildLine(line);
+    // stations en 3D (quais, voûte…), reconstruites pour la zone visible
+    this.stations = new StationLayer(net, this);
   }
 
   toLocal(p) {
@@ -305,6 +173,7 @@ export class TrackDepth {
       const on = modes.has(line.mode) && (!highlight || highlight === line.id);
       for (const m of set) m.visible = on;
     }
+    this.stations?.filter(modes, highlight);
   }
 
   /**
@@ -315,9 +184,7 @@ export class TrackDepth {
    * @param {number} zoom
    * @param {number} vz  exagération verticale (identique à celle des rames)
    */
-  update(o, sc, zoom, vz, uw = 2.2, lens = null) {
-    this.uniforms.uW.value = uw;
-    if (lens) this.uniforms.uHalfLen.value.set((lens.metro / 2) * 1.06, (lens.rer / 2) * 1.06, (lens.train / 2) * 1.06);
+  update(o, sc, zoom, vz) {
     const sf = 1 / this.K;
     this.group.position.set((this.O.x - o.x) / sc, -(this.O.y - o.y) / sc, 0);
     this.group.scale.set(sf / sc, sf / sc, 1);

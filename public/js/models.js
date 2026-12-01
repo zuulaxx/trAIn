@@ -440,7 +440,8 @@ export class TrainLayer {
     this.scale = o.meterInMercatorCoordinateUnits();
     const { w: uw, l: ul } = exaggeration(zoom);
     const vz = verticalScale(zoom);
-    this.depth?.update(o, this.scale, zoom, vz, uw, visualLengths(zoom));
+    this.depth?.update(o, this.scale, zoom, vz);
+    this.depth?.stations.update(this.map, zoom, uw, vz, ul);
     const counts = {};
     const mat = new THREE.Matrix4(), q = new THREE.Quaternion(), qx = new THREE.Quaternion(), p = new THREE.Vector3(), sc = new THREE.Vector3(), color = new THREE.Color();
     const zAxis = new THREE.Vector3(0, 0, 1), xAxis = new THREE.Vector3(1, 0, 0);
