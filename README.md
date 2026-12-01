@@ -397,9 +397,12 @@ comme sur pont :
   Châtelet - Les Halles et le tunnel du D jusqu'à Gare de Lyon (A, B et D se
   confondaient dans la gare, alors que les voies du A sont à 20-25 m). Une portion de
   100 m sur la voie d'une autre ligne suffit à recalculer l'itinéraire, qui préfère les
-  voies propres de la ligne et évite celles nommées pour une autre. Résultat : 10,6 km de
-  tracés RER sur la voie d'une autre ligne avant, 1,9 km après (restes : voies voisines
-  à moins de 40 m mais mal nommées dans OSM) ;
+  voies propres de la ligne et évite celles nommées pour une autre ; une voie en tunnel
+  n'est jamais raccordée à une voie de surface qui la croise sur le plan (le RER A
+  empruntait les voies de surface de Gare de Lyon). Résultat : 10,6 km de tracés RER sur
+  la voie d'une autre ligne avant, 1,7 km après, dont l'essentiel n'est pas une erreur :
+  la ligne roule sur sa vraie voie, mais OSM n'a donné le nom de la ligne qu'à une voie
+  voisine (RER B vers Roissy à Aulnay, RER E sur le raccordement EOLE…) ;
 - **un seul tracé par tronçon**, pour les deux sens et pour la ligne dessinée : le plus
   proche des voies réelles. Le train roule donc exactement sur le trait. Avant, le trait
   venait du référentiel officiel et le train de son propre tracé : dans les faisceaux de

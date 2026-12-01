@@ -108,7 +108,7 @@ function graph(ways) {
   const key = (p) => p[0].toFixed(7) + ',' + p[1].toFixed(7);
   const nodes = new Map();
   const node = (p) => { const k = key(p); if (!nodes.has(k)) nodes.set(k, { p, adj: [] }); return k; };
-  const ends = [];
+  const ends = [], endLvl = new Map();
   for (const w of ways) {
     // voies de service : utilisables pour la continuité, mais évitées ; w.wt : préférence
     // (voies propres d'une ligne de RER plus « courtes », voies d'une autre ligne évitées)
@@ -124,6 +124,8 @@ function graph(ways) {
     let prev = null;
     for (const p of pts) { const k = node(p); if (w.own) nodes.get(k).own = true; if (prev && prev !== k) { const d = dist(nodes.get(prev).p, p); nodes.get(prev).adj.push([k, d * wt]); nodes.get(k).adj.push([prev, d * wt]); } prev = k; }
     ends.push(key(pts[0]), key(pts[pts.length - 1]));
+    for (const e of [key(pts[0]), key(pts[pts.length - 1])]) endLvl.set(e, w.lvl ?? 0);
+    for (const p of pts) { const n = nodes.get(key(p)); if (n.lvl == null) n.lvl = w.lvl ?? 0; }
   }
   const C = 0.003, cells = new Map();
   for (const [k, n] of nodes) { const c = Math.floor(n.p[0] / C) + ':' + Math.floor(n.p[1] / C); if (!cells.has(c)) cells.set(c, []); cells.get(c).push(k); }
@@ -132,7 +134,8 @@ function graph(ways) {
     const n = nodes.get(k), cx = Math.floor(n.p[0] / C), cy = Math.floor(n.p[1] / C);
     const linked = new Set([k, ...n.adj.map((e) => e[0])]);
     let best = null;
-    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const k2 of cells.get(x + ':' + y) || []) { if (linked.has(k2)) continue; const d = dist(n.p, nodes.get(k2).p); if (d <= 8 && (!best || d < best.d)) best = { k2, d }; }
+    const lv = endLvl.get(k) ?? 0;
+    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const k2 of cells.get(x + ':' + y) || []) { if (linked.has(k2)) continue; if (((nodes.get(k2).lvl ?? 0) < 0) !== (lv < 0)) continue; /* tunnel contre surface */ const d = dist(n.p, nodes.get(k2).p); if (d <= 8 && (!best || d < best.d)) best = { k2, d }; }
     if (best) { n.adj.push([best.k2, best.d + 2]); nodes.get(best.k2).adj.push([k, best.d + 2]); }
   }
   const near = (p, maxD, ownOnly = false) => {
@@ -147,8 +150,9 @@ function graph(ways) {
 function route(g, from, to, corridor, limit, wide = false) {
   // départ et arrivée sur la voie propre de la ligne si elle est proche (quais voisins
   // d'une autre ligne dans un pôle : on ne part pas de la mauvaise voie)
-  // départ et arrivée : sommet le plus proche sur la voie propre (≤ 60 m), sinon sur n'importe quelle voie
-  const pick = (p) => { const one = g.near(p, 60, true) || g.near(p, 200); return one ? [one] : []; };
+  // départ et arrivée : sommet le plus proche sur la voie propre (≤ 100 m : le point GTFS de la
+  // gare peut en être loin, RER A à Gare de Lyon), sinon sur n'importe quelle voie
+  const pick = (p) => { const one = g.near(p, 100, true) || g.near(p, 200); return one ? [one] : []; };
   const S = pick(from), T = pick(to);
   if (!S.length || !T.length) return null;
   const tgt = new Map(T.map((x) => [x.k, x.d * 1.5]));
@@ -894,7 +898,10 @@ function elevation(data, ways) {
 function recalibrate(data, ways) {
   const net = new Network(data);
   const geom = (w) => w.geometry.map((n) => [n.lon, n.lat]);
-  const gw = (w) => ({ pts: geom(w), service: !!w.tags.service });
+  // niveau de la voie (< 0 en tunnel) : deux voies qui se touchent sur le plan mais pas en
+  // altitude (tunnel du RER A sous les voies de surface de Gare de Lyon) ne se raccordent pas
+  const lvlOf = (w) => { const n = parseFloat(String(w.tags.layer ?? w.tags.level ?? '').split(';')[0]); return Number.isFinite(n) ? n : w.tags.tunnel === 'yes' ? -1 : w.tags.bridge === 'yes' ? 1 : 0; };
+  const gw = (w) => ({ pts: geom(w), service: !!w.tags.service, lvl: lvlOf(w) });
   // écart à la réalité : voies principales (sans voies de garage, de dépôt…)
   const main = ways.filter((w) => !/^(yard|siding|spur)$/.test(w.tags.service || ''));
   const subwayWays = ways.filter((w) => w.tags.railway === 'subway');
