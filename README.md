@@ -229,6 +229,13 @@ En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur rée
   lumineuse, plaques bleues au nom de la station, sièges orange ; marquise vitrée sur
   viaduc, abris en surface. OSM donne l'emplacement des quais, pas l'aménagement ni le
   décor de chaque station ;
+- **pôles de correspondance** (Châtelet - Les Halles, Gare du Nord, Nation…) : les
+  maquettes étant élargies pour rester lisibles, chaque station tient compte de ses
+  voisines. Des lignes aux voies communes ou très proches (RER B et D, ou A et B/D en
+  vue éloignée) partagent une seule salle qui englobe leurs voies ; une station voisine
+  au même niveau arrête la station à mi-distance ; sous une ligne qui passe au-dessus, la
+  voûte est abaissée (ou supprimée). Quelques croisements restent imparfaits là où
+  OpenStreetMap place deux lignes au même niveau (Belleville, Denfert-Rochereau) ;
 - **vue de dessus** : les rames et voies souterraines restent visibles en 2D.
 
 ### Grandes lignes : précisions
@@ -442,6 +449,7 @@ public/            site (HTML/CSS/JS, sans étape de build)
   js/models.js     maquettes 3D des rames (posées à la hauteur de la voie)
   js/depth.js      voies en relief : souterrain et viaduc
   js/stations3d.js stations 3D (quais, voûte, plaques)
+  js/station-fit.js stations 3D dans les pôles : voies communes, voisines, lignes au-dessus
   js/locate.js     localisation : reconnaissance du train à bord
   js/mainline.js   grandes lignes : horaires SNCF → positions, tableaux des départs
   js/mainline-models.js  maquettes 3D des TGV, Intercités, TER (compositions, livrées)

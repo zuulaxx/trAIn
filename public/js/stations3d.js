@@ -16,6 +16,10 @@
  * L'aménagement réel de chaque station (quai central, couloirs, décor) n'est pas publié en
  * données ouvertes : c'est un modèle type, à l'emplacement et à la profondeur exacts.
  *
+ * Pôles (Châtelet - Les Halles, Gare du Nord…) : chaque station tient compte de ses
+ * voisines (station-fit.js) : une seule station pour des voies communes, stations côte à
+ * côte arrêtées à mi-distance, voûte abaissée sous une ligne qui passe au-dessus.
+ *
  * Tailles : comme les rames, les largeurs et hauteurs sont grossies (facteur uw) et les
  * longueurs suivent la longueur affichée des rames, pour que la rame à quai occupe le
  * quai comme en réalité.
@@ -23,6 +27,7 @@
 import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
 import { RAIL_PX } from './tracks.js';
 import { distance } from './network.js';
+import { segmentGrid, neighbours, fit } from './station-fit.js';
 
 /* global maplibregl */
 
@@ -123,11 +128,14 @@ export class StationLayer {
     const pxR = (f * dz.K) / (512 * Math.pow(2, zoom)); // unités locales par pixel (line-offset)
     const S = { P: [], C: [], I: [] }, G = { P: [], C: [], I: [] };
     const plates = [];
+    this.grid ||= segmentGrid(this.net);
+    const shown = (l) => (!this.modes || this.modes.has(l.mode)) && (!this.highlight || this.highlight === l.id);
+    const drawn = new Map(); // ligne → points d'arrêt des stations déjà construites
     for (const stop of this.stops) {
       const line = stop.line;
-      if (this.modes && !this.modes.has(line.mode)) continue;
-      if (this.highlight && this.highlight !== line.id) continue;
+      if (!shown(line)) continue;
       if (distance(stop.J, center) > radius) continue;
+      stop.nb ||= neighbours(this.grid, stop, (lo, la) => this.net.elevAt(line.id, lo, la));
       const d = DIM[line.mode] || DIM.rer;
       const scale = (MODEL_LEN[line.mode] * ul) / d.trainReal; // longueurs : comme les rames affichées
       const half = (stop.len * scale) / 2;
@@ -146,41 +154,61 @@ export class StationLayer {
       const kind = zMid <= -3 ? 'under' : zMid >= 3 ? 'viaduct' : 'surface';
       const off = (RAIL_PX[line.mode] ?? RAIL_PX.rer) * pxR;
       const m0 = off + (d.halfW + d.gap) * uw, m1 = m0 + d.plat * uw, mw = m1 + 0.35 * uw;
+      const fz = fit(stop.nb, sa, sb, { m0, m1, mw, vault: d.vault, h: d.h }, zMid, uw, vz);
+      // voies communes ou très proches (RER B et D…) : une seule station, celle de la
+      // première ligne construite ici, qui englobe les voies des autres
+      // (ou déjà englobée par la station d'une autre ligne)
+      const near = (l) => (drawn.get(l) || []).some((q) => distance(q, stop.J) < 200);
+      if (near(line.id) || fz.merged.some(near)) continue;
+      for (const l of [line.id, ...fz.merged]) { if (!drawn.has(l)) drawn.set(l, []); drawn.get(l).push(stop.J); }
+      const W = (side) => fz.side[side]; // { m0, m1, mw } de ce côté
+      const hasPlat = (side) => W(side).m1 - W(side).m0 >= 0.6 * uw;
       // point d'un profil : côté (±1), distance latérale, hauteur réelle (× uw)
       const P = (i, side, lat, h) => { const p = prof[i]; return [p.L[0] + p.n[0] * side * lat, p.L[1] + p.n[1] * side * lat, p.z * vz + h * uw]; };
       const strip = (B, a, b, col) => { // bande le long du quai entre deux lignes de profil a(i), b(i)
         for (let i = 0; i < N; i++) quad(B, a(i), a(i + 1), b(i + 1), b(i), col);
       };
       for (const side of [-1, 1]) {
-        strip(S, (i) => P(i, side, m0, d.h), (i) => P(i, side, m0 + 0.45 * uw, d.h), COL.edge);
-        strip(S, (i) => P(i, side, m0 + 0.45 * uw, d.h), (i) => P(i, side, m1, d.h), COL.top);
-        strip(S, (i) => P(i, side, m0, 0), (i) => P(i, side, m0, d.h), COL.face);
-        quad(S, P(0, side, m0, 0), P(0, side, m1, 0), P(0, side, m1, d.h), P(0, side, m0, d.h), COL.end);
-        quad(S, P(N, side, m0, 0), P(N, side, m1, 0), P(N, side, m1, d.h), P(N, side, m0, d.h), COL.end);
+        if (!hasPlat(side)) continue; // voisine trop proche : pas de quai de ce côté
+        const m0s = W(side).m0, m1s = W(side).m1;
+        strip(S, (i) => P(i, side, m0s, d.h), (i) => P(i, side, m0s + 0.45 * uw, d.h), COL.edge);
+        strip(S, (i) => P(i, side, m0s + 0.45 * uw, d.h), (i) => P(i, side, m1s, d.h), COL.top);
+        strip(S, (i) => P(i, side, m0s, 0), (i) => P(i, side, m0s, d.h), COL.face);
+        quad(S, P(0, side, m0s, 0), P(0, side, m1s, 0), P(0, side, m1s, d.h), P(0, side, m0s, d.h), COL.end);
+        quad(S, P(N, side, m0s, 0), P(N, side, m1s, 0), P(N, side, m1s, d.h), P(N, side, m0s, d.h), COL.end);
       }
       if (kind === 'under') {
-        strip(S, (i) => P(i, -1, mw, -0.25), (i) => P(i, 1, mw, -0.25), COL.floor);
+        const mwL = W(-1).mw, mwR = W(1).mw;
+        strip(S, (i) => P(i, -1, mwL, -0.25), (i) => P(i, 1, mwR, -0.25), COL.floor);
         // sièges orange contre la paroi, tous les ≈ 20 m réels
         const every = Math.max(1, Math.round(20 / ((sb - sa) / N / scale)));
-        for (let i = 1; i < N; i += every) for (const side of [-1, 1]) box(S, P, i, side, m1 - 0.7 * uw, m1 - 0.25 * uw, d.h, d.h + 0.45, COL.seat);
-        // voûte elliptique (translucide) et rampe lumineuse au sommet
-        const STEPS = 16;
-        for (let j = 0; j < STEPS; j++) {
-          const a0 = (Math.PI * j) / STEPS, a1 = (Math.PI * (j + 1)) / STEPS;
-          const pt = (i, a) => { const p = prof[i], lat = Math.cos(a) * mw, h = d.h + (d.vault - d.h) * Math.pow(Math.sin(a), 0.6); return [p.L[0] + p.n[0] * lat, p.L[1] + p.n[1] * lat, p.z * vz + h * uw]; };
-          const crown = j === STEPS / 2 - 1 || j === STEPS / 2;
-          for (let i = 0; i < N; i++) quad(G, pt(i, a0), pt(i + 1, a0), pt(i + 1, a1), pt(i, a1), crown ? COL.crown : COL.vault);
+        for (let i = 1; i < N; i += every) for (const side of [-1, 1]) if (hasPlat(side) && W(side).m1 - W(side).m0 > 1.2 * uw) box(S, P, i, side, W(side).m1 - 0.7 * uw, W(side).m1 - 0.25 * uw, d.h, d.h + 0.45, COL.seat);
+        // voûte elliptique (translucide), asymétrique si une voisine est proche, abaissée
+        // sous une ligne qui passe au-dessus ; supprimée s'il n'y a pas la place
+        const vault = fz.vault;
+        if (vault >= d.h + 1.5) {
+          const STEPS = 16, c = (mwR - mwL) / 2, r = (mwR + mwL) / 2;
+          for (let j = 0; j < STEPS; j++) {
+            const a0 = (Math.PI * j) / STEPS, a1 = (Math.PI * (j + 1)) / STEPS;
+            const pt = (i, a) => { const p = prof[i], lat = c + Math.cos(a) * r, h = d.h + (vault - d.h) * Math.pow(Math.sin(a), 0.6); return [p.L[0] + p.n[0] * lat, p.L[1] + p.n[1] * lat, p.z * vz + h * uw]; };
+            const crown = j === STEPS / 2 - 1 || j === STEPS / 2;
+            for (let i = 0; i < N; i++) quad(G, pt(i, a0), pt(i + 1, a0), pt(i + 1, a1), pt(i, a1), crown ? COL.crown : COL.vault);
+          }
+          // plaques au nom de la station sur les piédroits, tous les ≈ 30 m réels
+          if (vault >= d.h + 2.8) {
+            const pe = Math.max(1, Math.round(30 / ((sb - sa) / N / scale)));
+            for (let i = Math.max(1, pe >> 1); i < N; i += pe) for (const side of [-1, 1]) if (hasPlat(side) && !W(side).limited) plates.push({ name: this.net.stations[stop.st].name, i, side, P, prof, mw: W(side).mw, d, uw, vz });
+          }
         }
-        // plaques au nom de la station sur les piédroits, tous les ≈ 30 m réels
-        const pe = Math.max(1, Math.round(30 / ((sb - sa) / N / scale)));
-        for (let i = Math.max(1, pe >> 1); i < N; i += pe) for (const side of [-1, 1]) plates.push({ name: this.net.stations[stop.st].name, i, side, P, prof, mw, d, uw, vz });
       } else {
         // marquise vitrée (viaduc) ou abris (surface) au-dessus des quais
         const roof = kind === 'viaduct' ? 4.2 : 3.2;
         const span = kind === 'viaduct' ? [0, N] : [Math.floor(N * 0.3), Math.ceil(N * 0.7)];
         for (const side of [-1, 1]) {
-          for (let i = span[0]; i < span[1]; i++) quad(G, P(i, side, m0 + 0.2 * uw, roof), P(i + 1, side, m0 + 0.2 * uw, roof), P(i + 1, side, m1, roof), P(i, side, m1, roof), kind === 'viaduct' ? COL.glass : COL.shelter);
-          for (let i = span[0]; i <= span[1]; i += Math.max(1, Math.round((span[1] - span[0]) / 4))) box(S, P, i, side, m1 - 0.35 * uw, m1 - 0.15 * uw, d.h, roof, COL.steel);
+          if (!hasPlat(side)) continue;
+          const m0s = W(side).m0, m1s = W(side).m1;
+          for (let i = span[0]; i < span[1]; i++) quad(G, P(i, side, m0s + 0.2 * uw, roof), P(i + 1, side, m0s + 0.2 * uw, roof), P(i + 1, side, m1s, roof), P(i, side, m1s, roof), kind === 'viaduct' ? COL.glass : COL.shelter);
+          for (let i = span[0]; i <= span[1]; i += Math.max(1, Math.round((span[1] - span[0]) / 4))) box(S, P, i, side, m1s - 0.35 * uw, m1s - 0.15 * uw, d.h, roof, COL.steel);
         }
       }
     }
