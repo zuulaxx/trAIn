@@ -7,7 +7,6 @@ import { railOffsetExpr, RAIL_PX } from './tracks.js';
 /* global maplibregl */
 
 const TZ = 'Europe/Paris';
-const POLL_MS = 20_000;
 const MODE_RANK = { train: 0, rer: 1, metro: 2 };
 const STYLE = 'https://tiles.openfreemap.org/styles/positron';
 const MODEL_Z = 14.5; // à partir de ce zoom, les trains sont des rames 3D
@@ -330,7 +329,7 @@ async function poll() {
         // Serveur en train de récupérer les premières données : nouvel essai rapide
         $('#freshness').textContent = 'Chargement du temps réel…';
         toast('Chargement des données temps réel en cours…', false, 6000);
-        setTimeout(poll, 5000);
+        schedulePoll(5000);
         return;
       }
       throw new Error(data.error || 'HTTP ' + res.status);
@@ -347,17 +346,37 @@ async function poll() {
     console.error(e);
     if (!lastError) toast('Temps réel momentanément indisponible : ' + e.message, true, 8000);
     lastError = e;
-    if (!lastData) setTimeout(poll, 5000);
   }
+  schedulePoll(lastError ? 10_000 : nextPollMs());
   updateStatus();
 }
+
+// IDFM régénère son flux toutes les 2 minutes ; le serveur le récupère environ 16 s
+// après, puis le télécharge et le trie (≈ 10 à 25 s). On interroge donc le serveur
+// au moment où la version suivante doit arriver, puis toutes les 6 s jusqu'à la
+// recevoir, au lieu d'un intervalle fixe qui ajoutait jusqu'à 20 s de retard.
+let pollTimer = null;
+function schedulePoll(ms) {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, ms);
+}
+function nextPollMs() {
+  if (!live?.sourceAt) return 5000;
+  const late = nowSec() - (live.sourceAt + 120 + 16 + 8);
+  if (late < 0) return Math.min(-late * 1000, 60_000);
+  return late > 300 ? 20_000 : 6000;
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && lastData) poll();
+});
 
 function updateStatus() {
   const now = nowSec();
   $('#clock').textContent = hhmmss.format(new Date(now * 1000)).slice(0, 5);
   const f = $('#freshness');
   if (!live?.fetchedAt) { f.textContent = lastError ? 'Temps réel indisponible' : 'Chargement…'; return; }
-  const age = Math.max(0, Math.round(now - live.fetchedAt));
+  // Âge réel des données : depuis leur publication par IDFM (et non leur réception)
+  const age = Math.max(0, Math.round(now - (live.sourceAt || live.fetchedAt)));
   const txt = age < 60 ? `il y a ${age} s` : `il y a ${Math.round(age / 60)} min`;
   f.textContent = `Temps réel IDFM · ${txt}`;
   f.classList.toggle('stale', age > 300);
@@ -701,7 +720,6 @@ async function start() {
     addNetworkLayers();
     try { if (localStorage.getItem('big')) $('#btn-big').click(); } catch { /* ignore */ }
     poll();
-    setInterval(poll, POLL_MS);
     setInterval(() => { updateStatus(); renderPanel(); }, 5000);
     setInterval(updateStatus, 1000);
     requestAnimationFrame(frame);

@@ -13,8 +13,9 @@
  *   PORT, IDLE_MINUTES, DEMO_FILE
  *
  * - sert le site statique (dossier public/)
- * - interroge PRIM selon un calendrier qui respecte le quota de 1000 appels/jour
- *   (uniquement quand quelqu'un regarde le site, pour économiser le quota)
+ * - interroge PRIM juste après chaque régénération du flux IDFM (toutes les 2 min),
+ *   dans la limite du quota de 1000 appels/jour (uniquement quand quelqu'un
+ *   regarde le site, pour économiser le quota)
  * - expose /api/live (données compactes, partagées par tous les visiteurs)
  */
 import http from 'node:http';
@@ -22,7 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { fetchLive, shouldFetch } from '../src/core/siri.mjs';
+import { fetchLive, nextFetchDelay, FEED_PERIOD_S, PUBLISH_LAG_S } from '../src/core/siri.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -33,21 +34,22 @@ const IDLE_MS = Number(process.env.IDLE_MINUTES || 5) * 60_000;
 // Fichier de démonstration (pour développer sans consommer le quota)
 const DEMO_FILE = process.env.DEMO_FILE;
 const ACCESS_TOKEN = process.env.ACCESS_TOKEN || '';
-// Au-delà de cet âge, une demande attend une mise à jour avant de répondre
-const STALE_MS = 150_000;
+// Au-delà de cet âge (horodatage IDFM), une demande attend une mise à jour avant de répondre
+const STALE_S = FEED_PERIOD_S + PUBLISH_LAG_S + 60;
 
 if (!API_KEY && !DEMO_FILE) {
   console.error('⚠  Variable PRIM_API_KEY manquante : le temps réel ne fonctionnera pas.');
 }
 
-let live = null; // { json, gz, t }
+let live = null; // { json, gz, t, src }
 // Volume envoyé depuis le démarrage (suivi du quota de bande passante de l'hébergeur)
 const traffic = { since: new Date().toISOString(), full: 0, notModified: 0, bytes: 0 };
 let lastFetch = 0, lastClient = 0, fetching = null, lastError = null;
+// Planification : prochain appel, appels renvoyant le même flux, erreurs, quota
+const sched = { nextAt: 0, same: 0, errors: 0, remaining: null, resetAt: null, calls: 0 };
 
-async function refresh(force = false) {
+async function refresh() {
   if (fetching) return fetching;
-  if (!force && !shouldFetch(new Date(), lastFetch)) return;
   fetching = (async () => {
     try {
       let data;
@@ -56,25 +58,40 @@ async function refresh(force = false) {
       } else {
         data = await fetchLive({ apiKey: API_KEY });
       }
-      const json = JSON.stringify(data);
-      live = { json, gz: zlib.gzipSync(json), t: data.t };
+      sched.calls++;
       lastFetch = Date.now();
       lastError = null;
-      console.log(new Date().toISOString(), 'PRIM OK', data.stats ?? '');
+      sched.errors = 0;
+      if (data.stats?.quota != null) sched.remaining = data.stats.quota;
+      if (data.stats?.reset != null) sched.resetAt = Date.now() + data.stats.reset * 1000;
+      if (live && data.src === live.src && !DEMO_FILE) {
+        // Flux pas encore régénéré par IDFM : on garde la version actuelle
+        sched.same++;
+        return;
+      }
+      sched.same = 0;
+      const json = JSON.stringify(data);
+      live = { json, gz: zlib.gzipSync(json), t: data.t, src: data.src };
+      console.log(new Date().toISOString(), 'PRIM OK', `âge ${data.t - data.src} s`, data.stats ?? '');
     } catch (e) {
+      sched.errors++;
       lastError = String(e.message || e);
       console.error(new Date().toISOString(), 'PRIM erreur', lastError);
-      lastFetch = Date.now() - 60_000; // nouvel essai dans ~1 min
     } finally {
       fetching = null;
+      sched.nextAt = Date.now() + nextFetchDelay({
+        nowMs: Date.now(), srcS: live?.src ?? null, same: sched.same, errors: sched.errors,
+        remaining: sched.remaining, resetS: sched.resetAt ? Math.max(0, (sched.resetAt - Date.now()) / 1000) : null,
+      });
     }
   })();
   return fetching;
 }
 
+// Vérification chaque seconde : appel à l'heure prévue, si quelqu'un regarde le site
 setInterval(() => {
-  if (Date.now() - lastClient < IDLE_MS) refresh();
-}, 10_000);
+  if (Date.now() - lastClient < IDLE_MS && Date.now() >= sched.nextAt) refresh();
+}, 1000);
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
@@ -105,8 +122,8 @@ const server = http.createServer(async (req, res) => {
     lastClient = Date.now();
     // Premier visiteur après une période calme : on récupère des données fraîches
     // avant de répondre (8 s maximum), plutôt que de servir des horaires périmés.
-    if (!live || Date.now() - live.t * 1000 > STALE_MS) {
-      await Promise.race([refresh(true), new Promise((r) => setTimeout(r, 8000))]);
+    if ((!live || Date.now() / 1000 - live.src > STALE_S) && (fetching || Date.now() - lastFetch > 5000)) {
+      await Promise.race([refresh(), new Promise((r) => setTimeout(r, 8000))]);
     }
     if (!live) return send(res, req, 503, JSON.stringify({ loading: !lastError, error: lastError || 'Chargement des données temps réel en cours…' }), 'application/json');
     // ETag = horodatage des données : si le demandeur (le Worker Cloudflare) a déjà
@@ -128,7 +145,9 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/status') {
     return send(res, req, 200, JSON.stringify({
       ok: true, lastFetch: lastFetch ? new Date(lastFetch).toISOString() : null, lastError,
-      age: live ? Math.round(Date.now() / 1000 - live.t) : null,
+      age: live ? Math.round(Date.now() / 1000 - live.src) : null,
+      nextFetchIn: Math.max(0, Math.round((sched.nextAt - Date.now()) / 1000)),
+      quota: sched.remaining, calls: sched.calls,
       traffic: { ...traffic, megabytes: Math.round(traffic.bytes / 1e5) / 10 },
     }), 'application/json');
   }

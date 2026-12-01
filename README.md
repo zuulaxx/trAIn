@@ -69,20 +69,23 @@ freinage.
   (« ± 80 m »), l'âge de l'information et si un signal réel a été reçu. Quand la position
   devient incertaine (données anciennes, arrêt imprévu), une zone de présence probable,
   à l'échelle réelle, est dessinée autour du train.
-- **Limite** : il n'existe pas de position GPS publique des métros et RER. Les données IDFM
-  sont mises à jour toutes les 1 à 2 minutes environ, avec 1 à 2 minutes de décalage : un
-  arrêt imprévu n'est visible qu'à la mise à jour suivante.
+- **Limite** : il n'existe pas de position GPS publique des métros et RER. IDFM publie une
+  nouvelle version de ses données toutes les 2 minutes : le site la reçoit environ 30 s
+  après sa publication. Un arrêt imprévu n'est donc visible qu'à la version suivante
+  (les données ont entre 30 s et 2 min 40 d'ancienneté, ≈ 1 min 30 en moyenne).
 
 ### Quota de l'API PRIM
 
 La clé PRIM gratuite autorise **1000 appels par jour**. Un seul appel renvoie tout le
-réseau (≈ 57 Mo, filtré en flux). Le serveur l'appelle :
+réseau (≈ 57 Mo, filtré en flux).
 
-- toutes les **minutes** aux heures de pointe en semaine (7h–10h et 16h30–20h) ;
-- toutes les **2 minutes** le reste de la journée ;
-- jamais la nuit, quand le réseau est fermé.
-
-Cela fait ≈ 825 appels un jour de semaine. **Tous les visiteurs partagent le même appel** :
+IDFM ne régénère ce flux que **toutes les 2 minutes**, aux minutes paires (il est servi
+≈ 15 s plus tard) : l'appeler entre deux régénérations renvoie exactement les mêmes données.
+Le serveur l'appelle donc **juste après chaque régénération** (16 s après la minute paire),
+réessaie 5 s plus tard si la nouvelle version n'est pas encore servie, et jamais la nuit,
+quand le réseau est fermé. Cela fait au plus ≈ 650 appels par jour. Si le quota restant
+(indiqué par IDFM à chaque appel) ne suffit plus, il ne prend qu'une version sur deux.
+Un appel bloqué est abandonné au bout de 60 s. **Tous les visiteurs partagent le même appel** :
 le nombre de visiteurs ne change rien au quota. Pour des mises à jour plus fréquentes,
 on peut demander un quota plus élevé à IDFM sur le portail PRIM.
 
@@ -117,8 +120,8 @@ Visiteurs ──► Cloudflare Worker (gratuit)  ──►  Serveur temps réel 
 - **Render** fait le travail lourd : il interroge IDFM et trie le flux de 57 Mo. L'offre gratuite
   de Cloudflare ne le permet pas (10 ms de calcul maximum).
 - **Cloudflare** sert le site et relaie les données : il garde la dernière version et, toutes
-  les 10 s au plus, demande à Render si elle a changé. Render ne renvoie les ≈ 230 Ko que
-  lorsque les données sont nouvelles, toutes les 1 à 2 min ; sinon il répond « inchangé » en
+  les 5 s au plus, demande à Render si elle a changé. Render ne renvoie les ≈ 230 Ko que
+  lorsque les données sont nouvelles, toutes les 2 min ; sinon il répond « inchangé » en
   quelques octets. Cela préserve le quota de bande passante gratuit de Render (100 Go/mois).
   Si Render redémarre, Cloudflare continue de servir la dernière version.
 - Toutes les 10 minutes, entre 5h et 2h, Cloudflare appelle le serveur pour qu'il ne se mette

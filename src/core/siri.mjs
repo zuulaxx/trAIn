@@ -35,6 +35,7 @@ const STATUS = { ON_TIME: 0, onTime: 0, DELAYED: 1, delayed: 1, CANCELLED: 2, ca
 const KEEP_PAST_S = 15 * 60;
 
 const val = (x) => (Array.isArray(x) ? x[0]?.value : x?.value) ?? '';
+const num = (x) => (x == null || x === '' || isNaN(x) ? null : Number(x));
 const ts = (s) => (s ? Math.round(Date.parse(s) / 1000) : null);
 
 /** Transforme une course SIRI en tableau compact (ou null si inutile). */
@@ -141,9 +142,12 @@ function quickLine(text) {
  * @param {string} o.apiKey  clé PRIM
  * @param {typeof fetch} [o.fetch]
  */
-export async function fetchLive({ apiKey, fetch: f = fetch, url = PRIM_ET_URL } = {}) {
+export async function fetchLive({ apiKey, fetch: f = fetch, url = PRIM_ET_URL, timeoutMs = 60_000 } = {}) {
   const started = Date.now();
-  const res = await f(url, { headers: { apikey: apiKey, accept: 'application/json', 'accept-encoding': 'gzip' } });
+  // Délai maximal : sans lui, un flux qui se bloque immobilise les mises à jour
+  // pendant 5 minutes (délai par défaut de Node).
+  const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined;
+  const res = await f(url, { signal, headers: { apikey: apiKey, accept: 'application/json', 'accept-encoding': 'gzip' } });
   if (!res.ok) {
     const body = (await res.text()).slice(0, 300);
     const err = new Error(`PRIM HTTP ${res.status}: ${body}`);
@@ -177,31 +181,61 @@ export async function fetchLive({ apiKey, fetch: f = fetch, url = PRIM_ET_URL } 
   return {
     t: now,
     src: src ?? now,
-    stats: { total, kept: out.length, ms: Date.now() - started, quota: res.headers.get('x-ratelimit-remaining-day') },
+    stats: { total, kept: out.length, ms: Date.now() - started, quota: num(res.headers.get('x-ratelimit-remaining-day')), reset: num(res.headers.get('ratelimit-reset')) },
     j: out,
   };
 }
 
 /**
- * Faut-il interroger PRIM maintenant ? (gestion du quota de 1000 appels/jour)
- *  - heures de pointe en semaine (7h–10h, 16h30–20h) : toutes les minutes
- *  - le reste de la journée : toutes les 2 minutes
- *  - la nuit (≈ 1h45–4h45, 2h45–4h45 les nuits de vendredi/samedi) : pause
- * Total ≈ 825 appels un jour de semaine, ≈ 630 le week-end.
- * @param {Date} date
- * @param {number} lastFetchMs  date du dernier appel réussi (ms)
+ * Rythme du flux IDFM (mesuré) : le flux global est régénéré toutes les 2 minutes,
+ * aux minutes paires (+ 1 s), et devient disponible environ 11 à 17 s plus tard.
+ * L'interroger entre deux régénérations renvoie exactement les mêmes données : il
+ * faut donc l'appeler juste après chaque régénération, et pas à intervalle fixe
+ * (sinon on peut récupérer un flux qui a déjà presque 2 min, et le garder 2 min de plus).
  */
-export function shouldFetch(date = new Date(), lastFetchMs = 0) {
+export const FEED_PERIOD_S = 120;
+export const PUBLISH_LAG_S = 16;
+const RETRY_S = 5; // flux pas encore régénéré : nouvel essai
+const QUOTA_RESERVE = 15;
+
+/** Pause de nuit (≈ 1h45–4h45, 2h45–4h45 les nuits de vendredi/samedi, heure de Paris). */
+export function nightPause(date = new Date()) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit', weekday: 'short', hourCycle: 'h23',
   }).formatToParts(date).map((p) => [p.type, p.value]));
   const m = Number(parts.hour) * 60 + Number(parts.minute);
-  const wd = parts.weekday; // Mon..Sun
-  const weekendNight = wd === 'Sat' || wd === 'Sun';
-  const nightStart = weekendNight ? 2 * 60 + 45 : 60 + 45;
-  if (m >= nightStart && m < 4 * 60 + 45) return false;
-  const weekday = !['Sat', 'Sun'].includes(wd);
-  const peak = weekday && ((m >= 7 * 60 && m < 10 * 60) || (m >= 16 * 60 + 30 && m < 20 * 60));
-  const interval = peak ? 60 : 120;
-  return date.getTime() - lastFetchMs >= (interval - 10) * 1000;
+  const nightStart = parts.weekday === 'Sat' || parts.weekday === 'Sun' ? 2 * 60 + 45 : 60 + 45;
+  return m >= nightStart && m < 4 * 60 + 45;
+}
+
+/**
+ * Délai (ms) avant le prochain appel à PRIM, calé sur la régénération du flux.
+ * @param {object} o
+ * @param {number} o.nowMs
+ * @param {number|null} o.srcS       horodatage IDFM (ResponseTimestamp) des dernières données
+ * @param {number} [o.same]          nombre d'appels successifs qui ont renvoyé ce même flux
+ * @param {number} [o.errors]        nombre d'erreurs successives
+ * @param {number|null} [o.remaining] appels restants (quota du jour)
+ * @param {number|null} [o.resetS]   secondes avant la remise à zéro du quota
+ */
+export function nextFetchDelay({ nowMs, srcS = null, same = 0, errors = 0, remaining = null, resetS = null }) {
+  if (nightPause(new Date(nowMs))) return 60_000;
+  if (errors) return Math.min(120, 10 * 2 ** (errors - 1)) * 1000;
+  if (srcS == null) return 0;
+  // Le flux n'était pas encore régénéré : on réessaie vite, puis on espace
+  // (si IDFM est bloqué, inutile de consommer le quota).
+  if (same) return (same <= 4 ? RETRY_S : 60) * 1000;
+  // Quota : si les appels restants ne suffisent pas pour toutes les régénérations
+  // jusqu'à la remise à zéro, on n'en prend qu'une sur deux (ou trois…).
+  let skip = 1;
+  if (remaining != null && resetS != null) {
+    const usable = remaining - QUOTA_RESERVE;
+    if (usable <= 0) return 600_000;
+    skip = Math.max(1, Math.ceil(((resetS / FEED_PERIOD_S) * 1.1) / usable));
+  }
+  const now = nowMs / 1000;
+  let target = srcS + skip * FEED_PERIOD_S + PUBLISH_LAG_S;
+  // Données déjà anciennes (serveur en veille…) : prochaine régénération
+  if (target < now - FEED_PERIOD_S) target = Math.ceil((now - PUBLISH_LAG_S) / FEED_PERIOD_S) * FEED_PERIOD_S + PUBLISH_LAG_S;
+  return Math.max(0, (target - now) * 1000);
 }

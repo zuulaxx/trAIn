@@ -6,7 +6,7 @@
  *  - sert les fichiers du dossier public/ ;
  *  - relaie /api/live : il garde la dernière version des données (en mémoire, et
  *    dans le cache Cloudflare sur un domaine personnalisé) et, toutes les
- *    10 s au plus, demande au serveur si elle a changé (requête conditionnelle
+ *    5 s au plus, demande au serveur si elle a changé (requête conditionnelle
  *    ETag / If-None-Match). Le serveur ne renvoie les ≈ 230 Ko que si les données
  *    sont nouvelles (toutes les 1 à 2 min), sinon une réponse 304 de quelques octets ;
  *  - si le serveur est injoignable (redémarrage…), continue de servir la dernière
@@ -18,7 +18,7 @@
  *   SERVER_URL    adresse du serveur temps réel, ex. https://train-idf.onrender.com
  *   ACCESS_TOKEN  (Secret) jeton partagé avec le serveur
  */
-const FRESH_S = 10; // durée pendant laquelle la copie est servie sans revérification
+const FRESH_S = 5; // durée pendant laquelle la copie est servie sans revérification
 const KEEP_S = 900; // durée de conservation de la dernière version (secours)
 
 function serverUrl(env, path) {
