@@ -123,3 +123,70 @@ test('marque régionale et matériel habituel', () => {
   assert.equal(stockOf(tr('ouigo', '4741', [], null)), 'ouigoTc');
   assert.equal(stockOf(tr('ouigo', '7801', [], null)), 'ouigo');
 });
+
+// ---------------------------------------------------------------- messages, rame réutilisée, terminus modifié
+import { parseSituations, RealtimeMemory, previousTrip } from '../src/core/sncf.mjs';
+import { classifyMessage } from '../public/js/mainline.js';
+
+const situation = (nums, summary, desc, start = '2026-12-01T10:00:00+01:00', end = '2026-12-01T20:00:00+01:00') => `<PtSituationElement><SituationNumber>S${nums[0]}</SituationNumber><ValidityPeriod><StartTime>${start}</StartTime><EndTime>${end}</EndTime></ValidityPeriod><Severity>slight</Severity><ScopeType>vehicleJourney</ScopeType><Summary xml:lang="DE">Verspätung</Summary><Summary xml:lang="FR">${summary}</Summary><Description xml:lang="FR">${desc}</Description><Affects><VehicleJourneys>${nums.map((n) => `<AffectedVehicleJourney><TrainNumbers><TrainNumberRef>${n}</TrainNumberRef></TrainNumbers></AffectedVehicleJourney>`).join('')}</VehicleJourneys></Affects></PtSituationElement>`;
+
+test('messages SNCF : motif en français, sans répéter le titre', () => {
+  const sx = parseSituations(`<Siri><Situations>${situation(['12105', '2365'], 'Votre train est retardé.', 'Votre train est retardé. Cause : le conducteur a dû ralentir pour garantir la distance de sécurité entre les trains à CHAMPAGNE-ARDENNE-TGV.')}</Situations></Siri>`);
+  assert.equal(sx.length, 1);
+  assert.deepEqual(sx[0].nums, ['12105', '2365'], 'rames couplées : un message pour les deux');
+  assert.match(sx[0].desc, /^Cause : le conducteur/);
+  const c = classifyMessage(sx[0].summary, sx[0].desc);
+  assert.equal(c.cause, true);
+  assert.match(c.reason, /^le conducteur a dû ralentir/);
+  assert.equal(classifyMessage('Voitures hors quai', 'Les voitures 1 à 3 ne sont pas à quai à Sens.').cause, false);
+  assert.equal(classifyMessage('Info', 'Présence de personnes sur les voies.').cause, true);
+});
+
+test('rame réutilisée : trajet précédent probable, mémoire du temps réel, message d\'un autre train ignoré', () => {
+  const H = (h, m = 0) => serviceOrigin('2026-12-01') + h * 3600 + m * 60;
+  const raw2 = {
+    generated: '2026-12-01', start: '2026-11-30', days: 10, routes: [['', 'TGV', '']],
+    trips: [
+      // aller Nice → Paris (arrivé en retard) puis retour Paris → Marseille avec la même rame
+      ['7858', 'ouigo', 0, [['87756056', H(5, 55) - serviceOrigin('2026-12-01'), H(5, 55) - serviceOrigin('2026-12-01')], ['87686006', H(11, 50) - serviceOrigin('2026-12-01'), H(11, 50) - serviceOrigin('2026-12-01')]], Buffer.from([255, 3]).toString('base64')],
+      ['7802', 'ouigo', 0, [['87722025', H(8) - serviceOrigin('2026-12-01'), H(8) - serviceOrigin('2026-12-01')], ['87686006', H(10, 41) - serviceOrigin('2026-12-01'), H(10, 41) - serviceOrigin('2026-12-01')]], Buffer.from([255, 3]).toString('base64')],
+      ['7825', 'ouigo', 0, [['87686006', H(12, 38) - serviceOrigin('2026-12-01'), H(12, 38) - serviceOrigin('2026-12-01')], ['87751008', H(16) - serviceOrigin('2026-12-01'), H(16) - serviceOrigin('2026-12-01')]], Buffer.from([255, 3]).toString('base64')],
+      ['3625', 'ic', 0, [['87547000', H(10, 28) - serviceOrigin('2026-12-01'), H(10, 28) - serviceOrigin('2026-12-01')], ['87594002', H(14) - serviceOrigin('2026-12-01'), H(14) - serviceOrigin('2026-12-01')]], Buffer.from([255, 3]).toString('base64')],
+    ],
+  };
+  const tt = prepareTimetable(raw2);
+  const iso = (s) => new Date(s * 1000).toISOString();
+  const evj2 = (num, calls) => evj(num, 'highSpeedRail', calls);
+  // 1re version du flux : le 7858 est en retard ; 2e version : il est arrivé et n'y figure plus
+  const mem = new RealtimeMemory();
+  mem.add(parseSiri(siri([evj2('7858', [call('Estimated', '87686006', 'Paris', `<AimedArrivalTime>${iso(H(11, 50))}</AimedArrivalTime><ExpectedArrivalTime>${iso(H(13))}</ExpectedArrivalTime>`)])])));
+  const later = parseSiri(siri([evj2('7825', [call('Estimated', '87686006', 'Paris', `<AimedDepartureTime>${iso(H(12, 38))}</AimedDepartureTime><ExpectedDepartureTime>${iso(H(13, 48))}</ExpectedDepartureTime>`)])]));
+  later.src += 3600;
+  mem.add(later);
+  assert.equal(mem.rt.journeys.length, 2, 'le retard du 7858 est gardé en mémoire');
+  const sx = parseSituations(`<Siri>${situation(['7825'], 'Votre train est retardé', 'Cause : le matériel utilisé pour assurer votre train a été retardé sur son précédent trajet à PARIS GARE DE LYON.')}${situation(['3625'], 'Votre train est retardé', 'Cause : le matériel utilisé pour assurer votre train a été retardé sur son précédent trajet à MARSEILLE SAINT-CHARLES.')}</Siri>`);
+  const names = new Map([['87686006', 'Paris Gare de Lyon'], ['87751008', 'Marseille Saint-Charles'], ['87547000', 'Paris Austerlitz'], ['87594002', 'Brive-la-Gaillarde'], ['87756056', 'Nice-Ville'], ['87722025', 'Lyon Perrache']]);
+  const p = buildPayload(tt, mem.rt, H(13, 30), sx, names);
+  const t7825 = p.trains.find((x) => x[1] === '7825');
+  assert.equal(p.situations[t7825[8][0]][2].includes('précédent trajet'), true, 'motif affiché');
+  assert.deepEqual(t7825[9][0], ['2026-12-01-7858'], 'le OUIGO arrivé en retard juste avant, pas le 7802 à l\'heure');
+  assert.ok(p.trains.some((x) => x[0] === '2026-12-01-7858'), 'le trajet précédent est envoyé même s\'il est terminé');
+  const t3625 = p.trains.find((x) => x[1] === '3625');
+  assert.deepEqual(t3625[8], [], 'message citant Marseille : pas pour le Paris → Brive');
+  assert.equal(typeof previousTrip, 'function');
+});
+
+test('terminus modifié et retard rattrapé', () => {
+  const geo = { stations: { A: ['Paris', 2.3, 48.8, 1], B: ['Dijon', 5, 47.3, 0], C: ['Lyon', 4.8, 45.7, 0] }, chains: [], lgv: [], segs: {} };
+  const gl = new Mainline(geo);
+  const t = 1000;
+  gl.ingest({
+    t, src: t, routes: {}, situations: [],
+    trains: [['X', '6601', 'inoui', -1, [['A', 0, 0, null, 600, '', '', 0], ['B', 6000, 6300, 6400, 6500, '', '', 0], ['C', 9000, 9000, null, null, '', '', 1]], 2, 0, [], [], null]],
+  });
+  const X = gl.trains.get('X');
+  assert.equal(X.dest, 'B', 'terminus réel : Dijon (Lyon supprimé)');
+  assert.equal(X.destPlanned, 'C');
+  assert.equal(X.depDelay, 600);
+  assert.equal(X.arrDelay, 400, 'arrivée à Dijon : 400 s de retard au lieu de 600 (rattrapage)');
+});

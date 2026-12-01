@@ -9,7 +9,7 @@
  * la texture indique les zones peintes, les couleurs sont des attributs d'instance.
  */
 import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
-import { ringOf, makeTexture, bodyGeometry, fixedGeometry, lightsGeometry, exaggeration, offset, bearing } from './models.js';
+import { ringOf, makeTexture, bodyGeometry, fixedGeometry, lightsGeometry, exaggeration, offset, bearing, clampHead } from './models.js';
 import { trackOffset } from './tracks.js';
 import { glDrivingSide } from './mainline.js';
 
@@ -161,8 +161,8 @@ export class MainlineLayer {
     for (const { s, tr, units, selected } of trains) {
       const cars = consist(tr.stock, units);
       const ul = lengthFactor(zoom, consistLength(cars));
-      const path = s.path || null;
-      const dCenter = path ? s.f * path.length : 0;
+      const path = s.track?.path || s.path || null;
+      const dCenter = s.path ? (s.track?.off || 0) + s.f * s.path.length : 0;
       const along = (d) => {
         if (path && d >= 0 && d <= path.length) { const r = path.at(d); return [r.lon, r.lat]; }
         let base, brg, extra;
@@ -176,9 +176,8 @@ export class MainlineLayer {
       c1.set(tr.livery[0]); c2.set(tr.livery[1]);
       if (selected) { c1.lerp(white, 0.2); c2.lerp(white, 0.2); }
       const total = consistLength(cars) * ul;
-      // en gare, le train est arrêté à quai : sa tête au niveau de la gare
-      let head = dCenter + total / 2;
-      if (s.kind === 'station' && path) head = s.f ? dCenter : dCenter + total;
+      // à quai : le train est centré sur la gare, ses voitures suivent la voie de part et d'autre
+      const head = clampHead(path, dCenter + total / 2, total);
       const sideOff = glDrivingSide(s.lon, s.lat) * trackOffset(zoom, s.lat, 'train');
       let d = head;
       cars.forEach((car, k) => {
@@ -246,10 +245,9 @@ export function glFootprint(x, zoom) {
   const ul = lengthFactor(zoom, consistLength(cars));
   const total = consistLength(cars) * ul;
   const w = 1.5 * exaggeration(zoom).w * 1.3;
-  const path = s.path;
-  const dC = path ? s.f * path.length : 0;
-  let head = dC + total / 2;
-  if (s.kind === 'station' && path) head = s.f ? dC : dC + total;
+  const path = s.track?.path || s.path;
+  const dC = s.path ? (s.track?.off || 0) + s.f * s.path.length : 0;
+  const head = clampHead(path, dC + total / 2, total);
   const at = (d) => {
     if (!path) return offset([s.lon, s.lat], s.bearing || 0, d - dC);
     const c = Math.max(0, Math.min(path.length, d));

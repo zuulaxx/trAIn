@@ -121,3 +121,18 @@ test('recherche insensible aux accents et lignes', () => {
   assert.equal(net.search('charlie')[0].id, 'C');
   assert.equal(net.search('RER A')[0].id, 'L1');
 });
+
+test('rame 3D : ses voitures suivent la voie des tronçons voisins et restent à quai au terminus', async () => {
+  const { Path, trackAround } = await import('../public/js/network.js');
+  const { clampHead } = await import('../public/js/tracks.js');
+  // deux tronçons en équerre : A (0,0) → B (0,0.01) → C (0.01,0.01)
+  const ab = new Path([[2, 48], [2, 48.01]]), bc = new Path([[2, 48.01], [2.01, 48.01]]);
+  const t = trackAround([ab, bc], bc, new Map());
+  assert.ok(Math.abs(t.off - ab.length) < 1, 'le tronçon en cours commence après le précédent');
+  // une voiture 300 m derrière une rame à quai en B se trouve sur le tronçon A→B, pas dans le vide
+  const p = t.path.at(t.off - 300);
+  assert.ok(Math.abs(p.lon - 2) < 1e-6 && p.lat < 48.01, 'voiture sur la voie précédente');
+  // au terminus (fin de voie), la tête ne dépasse pas le bout de la voie
+  assert.equal(clampHead(bc, bc.length + 120, 200), bc.length);
+  assert.equal(clampHead(bc, 50, 200), 200, 'au départ du terminus, la queue reste sur la voie');
+});

@@ -42,8 +42,24 @@ partout en France.
   - la **maquette 3D et la vue de profil** du train. Par exemple : TGV Duplex
     (2 motrices + 8 voitures) ou deux rames attelées (4 motrices), locomotive et voitures
     Corail, automotrice Regiolis ou Regio 2N aux couleurs de la région.
+- **Retards comme dans SNCF Connect** : nouvelle heure en orange, heure prévue barrée,
+  retard à chaque arrêt. Un résumé indique le retard au départ et à l'arrivée, par exemple
+  « Parti avec 10 min de retard · arrivée prévue avec 5 min de retard · Rattrape 5 min ».
+  Les arrêts ajoutés ou supprimés et les changements de terminus ou d'origine sont signalés
+  (« Terminus modifié : Dijon au lieu de Lyon »).
+- **Motif de chaque retard** et informations voyageurs publiés par la SNCF : rame
+  réutilisée, ralentissement pour garder la distance de sécurité, personnes sur les voies,
+  panne, travaux, forte affluence, voitures hors quai…
+- **Trajet précédent de la rame** quand la SNCF indique que la rame a été retardée sur son
+  trajet précédent. C'est une déduction, voir plus bas.
+- **Voir le trajet** : le parcours du train passe en surbrillance (halo, tirets animés dans
+  le sens de la marche, partie déjà parcourue en gris, gares avec leur heure) et le reste
+  de la carte s'estompe.
+- **Suivre ce train** : la caméra zoome sur le train en vue 3D, le suit et met son trajet
+  en surbrillance. Un train qui n'est pas encore en gare (ou déjà arrivé) ne peut pas
+  être suivi : un message l'explique.
 - **Clic sur une gare** (ou sur une gare parisienne IDFM) : tableau des départs et
-  arrivées grandes lignes, avec la voie.
+  arrivées grandes lignes, avec la voie et le motif des retards.
 - **Recherche** d'une gare (« Dijon », « Lyon Part Dieu ») ou d'un numéro de train
   (« 6616 », « 891151 »).
 - Filtre « Grandes lignes » pour les masquer.
@@ -56,6 +72,7 @@ partout en France.
 | Lignes, couleurs, gares, tracés, temps de parcours | **GTFS** officiel IDFM (open data) → `public/data/network.json` |
 | Grandes lignes : horaires, gares desservies | **GTFS SNCF** (open data, TGV / Intercités / TER) → `data/sncf-horaires.json` |
 | Grandes lignes : retards, suppressions, **voies** | **Temps réel SNCF**, flux *SIRI Lite Estimated Timetable* (open data, sans clé), via transport.data.gouv.fr |
+| Grandes lignes : **motifs des retards**, informations voyageurs | **Situations SNCF**, flux *SIRI Lite Situation Exchange* (open data, sans clé) |
 | Grandes lignes : tracé des voies dans toute la France | **SNCF Réseau** : formes des lignes du Réseau Ferré National, lignes à grande vitesse, liste des gares → `public/data/france.json` |
 | Fond de carte et bâtiments 3D | OpenFreeMap / OpenStreetMap |
 
@@ -118,8 +135,24 @@ freinage.
 - **Sens de circulation** : à gauche, comme sur tout le réseau français, et à droite en
   Alsace-Moselle.
 - **Temps réel** : le flux SNCF est renouvelé toutes les ≈ 95 s. Le serveur le récupère
-  dès qu'une nouvelle version est disponible. Un train sans information temps réel est
+  dès qu'une nouvelle version est disponible (4 à 6 s après, mesuré), et le site
+  l'interroge au moment où la version suivante doit arriver. Les messages voyageurs sont
+  relus toutes les 3 min. Un train sans information temps réel est
   placé d'après son horaire prévu, et sa fiche l'indique.
+- **Motifs et messages** : publiés par la SNCF pour chaque numéro de train, sans date. Un
+  message qui cite des gares (« à MARSEILLE », « entre POITIERS et ANGOULÊME ») dont aucune
+  n'est desservie par le train ne lui est pas attribué : c'est un autre train de même
+  numéro.
+- **Trajet précédent de la rame** : l'enchaînement des rames (quelle rame assure quel
+  trajet) **n'est pas publié en données ouvertes**. SNCF Connect l'affiche grâce à une
+  source interne. Quand la SNCF indique « le matériel… a été retardé sur son précédent
+  trajet à PARIS GARE DE LYON », le site retient le train de même catégorie arrivé juste
+  avant dans cette gare : son retard à l'arrivée plus le temps de retournement doit
+  correspondre au départ retardé. Il est affiché comme « probable », et la recherche
+  continue sur plusieurs trajets si ce train a lui-même été retardé par une réutilisation.
+  Seuls les trajets qui desservent Paris peuvent être retrouvés. Le serveur garde en
+  mémoire le temps réel de la journée : un train arrivé disparaît du flux SNCF, mais son
+  retard reste connu.
 - **Composition** : la composition exacte du jour (nombre de rames, de voitures) n'est
   **pas publiée en données ouvertes**. SNCF Connect l'affiche grâce à une source interne
   de la SNCF, non accessible. Le site montre donc le **matériel habituel** de chaque ligne
@@ -224,9 +257,36 @@ tracé principal de la ligne 6 repartait d'Étoile vers Nation puis remontait pa
 
 - un tronçon qui s'écarte de plus de 35 m du tracé officiel de sa ligne est remplacé par
   un itinéraire calculé sur ce référentiel (≈ 10 % des tronçons) ;
-- les lignes sont dessinées directement avec le tracé officiel, boucles de retournement
-  comprises ;
 - chaque gare est contrôlée : toutes sont à moins de 150 m du tracé officiel de leurs lignes.
+
+**Recalage sur les voies réelles (OpenStreetMap)** : le référentiel IDFM lui-même est
+schématique à quelques endroits, surtout en souterrain. Exemples : ligne 14 au sud
+(jusqu'à 120 m d'écart), ligne 13 entre Saint-Denis Porte de Paris et Carrefour Pleyel
+(le tunnel réel passe à plus de 300 m de la ligne droite publiée), ligne 1 à l'Étoile,
+lignes 5 et 7 à Gare de l'Est. `scripts/fix-osm.mjs` (lancé par `npm run build:data`)
+compare chaque tronçon aux voies d'OpenStreetMap, cartographiées voie par voie, en tunnel
+comme sur pont :
+- tronçon à moins de 15 m des voies réelles (90 % du tracé) : conservé ;
+- sinon, itinéraire recalculé sur les voies réelles (pour le métro, uniquement celles de
+  la ligne), sans sortir du couloir du tracé d'origine ;
+- **un seul tracé par tronçon**, pour les deux sens et pour la ligne dessinée : le plus
+  proche des voies réelles. Le train roule donc exactement sur le trait. Avant, le trait
+  venait du référentiel officiel et le train de son propre tracé : dans les faisceaux de
+  plusieurs voies, les deux prenaient parfois deux voies voisines (15 à 30 m d'écart) ;
+- le dessin ne montre que les voies parcourues par les trains de voyageurs : les voies de
+  service (raccordements d'ateliers, voies de garage, boucles de retournement) sont
+  retirées.
+
+Résultat : 37 tronçons recalés sur 995 contrôlés. La part du tracé à plus de 15 m d'une
+voie réelle passe de 0,6 % à 0,1 % pour les trains, et de 1,2 % à 0,1 % pour la ligne
+dessinée. Aucun tronçon où le train s'écarte du trait de plus de 15 m (354 avant). Si OpenStreetMap est injoignable, la mise à jour automatique est annulée
+plutôt que de publier des tracés non recalés.
+
+**Rames 3D** : une rame (agrandie en vue rapprochée, jusqu'à ≈ 300 m) dépasse souvent du
+tronçon où se trouve sa tête. Ses voitures suivent la voie du tronçon précédent et du
+suivant, dans les courbes comme en gare, et restent à quai au terminus au lieu de
+dépasser le heurtoir. En vue rapprochée, les rames dont une voiture s'écartait de plus de
+15 m de la voie sont passées de 139 sur 559 à 4 sur 522 (aucune au-delà de 50 m).
 
 Contrôles effectués (décembre 2026) :
 - **Positions des trains** comparées au tracé officiel sur 5 minutes de circulation réelle :
@@ -275,11 +335,12 @@ data/              horaires grandes lignes (lus par le serveur)
 server/server.mjs  serveur temps réel Node (local ou Render)
 worker/index.mjs   Cloudflare Worker : site + relais avec cache + maintien en éveil
 render.yaml        configuration du serveur gratuit sur Render
-scripts/           génération des données du réseau (GTFS IDFM, GTFS SNCF, RFN)
+scripts/           génération des données du réseau (GTFS IDFM, GTFS SNCF, RFN, recalage OSM)
 test/              tests (npm test)
 ```
 
 ## Licences
 
 Code sous licence MIT. Données © Île-de-France Mobilités (Licence Mobilités / ODbL),
-© SNCF Voyageurs et SNCF Réseau (open data, Licence Ouverte / ODbL), fond de carte © OpenStreetMap, OpenFreeMap, OpenMapTiles.
+© SNCF Voyageurs et SNCF Réseau (open data, Licence Ouverte / ODbL), tracés recalés sur
+les voies © contributeurs OpenStreetMap (ODbL), fond de carte © OpenStreetMap, OpenFreeMap, OpenMapTiles.

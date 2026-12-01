@@ -6,6 +6,8 @@
  */
 
 export const SIRI_URL = 'https://proxy.transport.data.gouv.fr/resource/sncf-siri-lite-estimated-timetable';
+// Messages voyageurs (motifs de retard, affluence, voitures hors quai, travaux…)
+export const SX_URL = 'https://proxy.transport.data.gouv.fr/resource/sncf-siri-lite-situation-exchange';
 export const PARIS = new Set(['87271007', '87113001', '87686006', '87686667', '87547000', '87391003', '87391102', '87384008']);
 const HIGH_SPEED = new Set(['inoui', 'ouigo']);
 // Fenêtre de trains envoyés aux visiteurs (s autour de maintenant)
@@ -118,12 +120,138 @@ export async function fetchSncf({ fetch = globalThis.fetch, url = SIRI_URL, time
   return { ...parseSiri(xml), bytes: xml.length };
 }
 
+// ---------------------------------------------------------------- messages voyageurs (SIRI SX)
+const stripHtml = (s) => unesc(s || '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
+const frTag = (x, name) => {
+  const m = x.match(new RegExp('<' + name + ' xml:lang="FR">([\\s\\S]*?)</' + name + '>'));
+  return m ? m[1] : null;
+};
+
+/**
+ * Lit le flux des situations SNCF : un message (en français) par situation, avec
+ * les numéros des trains concernés et la période de validité.
+ */
+export function parseSituations(xml) {
+  const out = [];
+  let pos = 0;
+  for (;;) {
+    const i = xml.indexOf('<PtSituationElement>', pos);
+    if (i < 0) break;
+    const j = xml.indexOf('</PtSituationElement>', i);
+    const x = xml.slice(i, j);
+    pos = j;
+    if (tag(x, 'ScopeType') !== 'vehicleJourney') continue;
+    const nums = [...x.matchAll(/<TrainNumberRef>(.*?)<\/TrainNumberRef>/g)].map((m) => m[1]);
+    if (!nums.length) continue;
+    const summary = stripHtml(frTag(x, 'Summary'));
+    let desc = stripHtml(frTag(x, 'Description') || frTag(x, 'Detail'));
+    // « Votre train est retardé. Cause : … » : on ne répète pas le titre
+    if (summary && desc.startsWith(summary)) desc = desc.slice(summary.length).trim();
+    if (!summary && !desc) continue;
+    out.push({
+      id: tag(x, 'SituationNumber'),
+      sev: tag(x, 'Severity') || 'normal',
+      start: time(tag(x, 'StartTime')), end: time(tag(x, 'EndTime')),
+      summary, desc, nums: [...new Set(nums)],
+    });
+  }
+  return out;
+}
+
+export async function fetchSituations({ fetch = globalThis.fetch, url = SX_URL, timeoutMs = 60_000 } = {}) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) throw new Error('SNCF situations : HTTP ' + res.status);
+  return parseSituations(await res.text());
+}
+
+const norm = (s) => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  .replace(/\bst\b/g, 'saint').replace(/\bste\b/g, 'sainte').replace(/hall.*$/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+// « …retardé sur son précédent trajet à MARSEILLE SAINT-CHARLES. » ; TER : « Le train qui
+// doit assurer votre trajet arrive d'abord d'une autre destination. »
+const REUSE = /(?:mat[ée]riel utilis[ée] pour assurer votre train a [ée]t[ée] retard[ée] sur son pr[ée]c[ée]dent trajet|train qui doit assurer votre trajet arrive d'abord d'une autre destination)(?:\s+(?:à|a|en gare de)\s+([^.\n]+))?/i;
+// Noms de gares en majuscules dans un message (« à PAU », « entre POITIERS et ANGOULÊME »)
+const PLACES = /(?:^|\s)(?:à|entre|et|gare de)\s+([A-ZÀÂÄÇÉÈÊËÎÏÔÖÙÛÜ][A-ZÀÂÄÇÉÈÊËÎÏÔÖÙÛÜ'’\- ]{2,}[A-ZÀÂÄÇÉÈÊËÎÏÔÖÙÛÜ])/g;
+
+/**
+ * Les messages ne sont pas datés et un numéro de train peut désigner un autre train
+ * (autre jour, autre région) : un message qui cite des gares connues dont aucune
+ * n'est desservie par le train ne le concerne pas.
+ */
+function concerns(msg, tr, names) {
+  if (!names) return true;
+  const served = new Set(tr.stops.map((s) => s.uic));
+  let known = false;
+  for (const m of (msg.summary + ' ' + msg.desc).matchAll(PLACES)) {
+    const st = stationByName(m[1], names);
+    if (!st.length) continue;
+    known = true;
+    if (st.some((u) => served.has(u))) return true;
+  }
+  return !known;
+}
+
+/** Gare (code UIC) désignée par un nom en majuscules dans un message SNCF. */
+function stationByName(name, names) {
+  const n = norm(name);
+  if (!n) return [];
+  const exact = [], partial = [];
+  for (const [uic, nm] of names) {
+    const k = norm(nm);
+    if (k === n) exact.push(uic);
+    else if (n.length >= 4 && k.length >= 4 && (k.startsWith(n + ' ') || n.startsWith(k + ' '))) partial.push(uic);
+  }
+  return exact.length ? exact : partial;
+}
+
+/**
+ * Trajet précédent probable d'une rame réutilisée : la SNCF publie seulement la gare
+ * du trajet précédent. On retient le train de même catégorie qui y termine son
+ * parcours juste avant (heure d'arrivée réelle + temps de retournement ≈ départ réel).
+ */
+export function previousTrip(tr, pool, stations) {
+  const dep = tr.stops[0];
+  const depA = dep.aD, depE = dep.eD ?? dep.aD;
+  const turn = HIGH_SPEED.has(tr.cat) ? 20 * 60 : 10 * 60;
+  const sameGroup = new Set([tr.id, ...(tr.cp || [])]);
+  let best = null;
+  for (const c of pool) {
+    if (sameGroup.has(c.id) || c.cat !== tr.cat || c.cancelled) continue;
+    const last = c.stops[c.stops.length - 1];
+    if (!stations.has(last.uic)) continue;
+    const arrE = last.eA ?? last.aA;
+    if (last.aA > depA || arrE > depE || arrE < depA - 4 * 3600) continue;
+    const score = Math.abs(depE - (arrE + turn)) + (last.eA != null && last.eA - last.aA >= 300 ? 0 : 600);
+    if (score > 50 * 60) continue;
+    if (!best || score < best.score) best = { c, score };
+  }
+  if (!best) return [];
+  // rames couplées arrivées ensemble : toutes affichées
+  const arr = best.c.stops[best.c.stops.length - 1].aA;
+  return [best.c.id, ...(best.c.cp || []).filter((id) => pool.some((p) => p.id === id && p.stops[p.stops.length - 1].aA === arr))];
+}
+
+/**
+ * Mémoire du temps réel de la journée : un train arrivé disparaît du flux SNCF, mais
+ * son retard reste utile (trajet précédent d'une rame réutilisée, fiche du train).
+ */
+export class RealtimeMemory {
+  constructor(keepS = 30 * 3600) { this.keepS = keepS; this.map = new Map(); this.src = null; }
+  add(rt) {
+    if (!rt) return this;
+    this.src = rt.src;
+    for (const j of rt.journeys) this.map.set(j.date + '|' + j.num, { ...j, seen: rt.src });
+    for (const [k, j] of this.map) if (rt.src - j.seen > this.keepS) this.map.delete(k);
+    return this;
+  }
+  get rt() { return { src: this.src, journeys: [...this.map.values()] }; }
+}
+
 // ---------------------------------------------------------------- fusion
 /**
  * Trains à afficher (horaires théoriques du jour + temps réel), dans une fenêtre
  * autour de maintenant. Format compact (heures relatives à `t`).
  */
-export function buildPayload(tt, rt, nowS) {
+export function buildPayload(tt, rt, nowS, sx = null, names = null) {
   const t = Math.round(nowS);
   const today = parisDate(nowS * 1000);
   const out = [];
@@ -133,7 +261,7 @@ export function buildPayload(tt, rt, nowS) {
     for (const trip of tt.trips) {
       const s = trip.stops;
       const t0 = o + s[0][2], t1 = o + s[s.length - 1][1];
-      if (t1 < t - PAST_S - 3 * 3600 || t0 > t + AHEAD_S) continue; // pré-filtre large (retards)
+      if (t1 < t - PAST_S - 8 * 3600 || t0 > t + AHEAD_S) continue; // pré-filtre large (retards, trajets précédents)
       if (!tt.runs(trip, date)) continue;
       const tr = {
         id: date + '-' + trip.num, date, num: trip.num, cat: trip.cat, route: trip.route,
@@ -185,8 +313,56 @@ export function buildPayload(tt, rt, nowS) {
   // Fenêtre finale, avec les heures temps réel
   const last = (tr) => { const s = tr.stops[tr.stops.length - 1]; return s.eA ?? s.aA; };
   const first = (tr) => tr.stops[0].eD ?? tr.stops[0].aD;
-  const list = out.filter((tr) => last(tr) >= t - PAST_S && first(tr) <= t + AHEAD_S);
-  markCoupled(list);
+  markCoupled(out);
+  const inWindow = (tr) => last(tr) >= t - PAST_S && first(tr) <= t + AHEAD_S;
+  let list = out.filter(inWindow);
+
+  // Messages voyageurs, rattachés par numéro de train (pas de date dans le flux :
+  // la période de validité doit couvrir le trajet)
+  const situations = [], sitIdx = new Map();
+  if (sx?.length) {
+    const byNum = new Map();
+    for (const s of sx) for (const n of s.nums) { if (!byNum.has(n)) byNum.set(n, []); byNum.get(n).push(s); }
+    for (const tr of out) {
+      const cand = byNum.get(tr.num);
+      if (!cand) continue;
+      for (const s of cand) {
+        if ((s.start != null && s.start > last(tr)) || (s.end != null && s.end < first(tr))) continue;
+        if (!concerns(s, tr, names)) continue;
+        if (!sitIdx.has(s)) sitIdx.set(s, situations.push(s) - 1);
+        (tr.msgs ||= []).push(sitIdx.get(s));
+      }
+    }
+  }
+  // Rame réutilisée : trajet précédent probable (et ses propres trajets précédents)
+  if (names) {
+    const byId = new Map(out.map((tr) => [tr.id, tr]));
+    const extra = new Set();
+    const resolve = (tr, depth) => {
+      if (depth > 3 || tr.prev !== undefined) return;
+      tr.prev = [];
+      const msg = (tr.msgs || []).map((i) => situations[i]).find((s) => REUSE.test(s.desc) || REUSE.test(s.summary));
+      if (!msg) return;
+      const m = (msg.desc + ' ' + msg.summary).match(REUSE);
+      let st = m[1] ? stationByName(m[1], names) : [];
+      if (!st.length) st = [tr.stops[0].uic];
+      // gares d'un même pôle (ex. Paris Montparnasse Hall 1-2 / Vaugirard)
+      const key = norm(names.get(st[0]) || '').split(' ').slice(0, 2).join(' ');
+      for (const [uic, nm] of names) if (key && norm(nm).startsWith(key)) st.push(uic);
+      tr.prev = previousTrip(tr, out, new Set(st));
+      tr.prevAt = st[0];
+      for (const id of tr.prev) {
+        const p = byId.get(id);
+        if (!p) continue;
+        if (!inWindow(p)) extra.add(p);
+        resolve(p, depth + 1);
+      }
+    };
+    for (const tr of list) resolve(tr, 0);
+    list = [...list, ...extra];
+  }
+  const sitOut = [], sitMap = new Map();
+  const msgIdx = (i) => { if (!sitMap.has(i)) { const s = situations[i]; sitMap.set(i, sitOut.push([s.sev, s.summary, s.desc]) - 1); } return sitMap.get(i); };
   const routes = new Map();
   const trains = list.map((tr) => {
     if (tr.route >= 0 && !routes.has(tr.route)) routes.set(tr.route, tt.routes[tr.route]);
@@ -197,13 +373,16 @@ export function buildPayload(tt, rt, nowS) {
       (tr.cancelled ? 1 : 0) | (tr.rt ? 2 : 0) | (tr.added ? 4 : 0),
       tr.rec != null ? tr.rec - t : null,
       tr.cp || [],
+      (tr.msgs || []).map(msgIdx),
+      tr.prev?.length ? [tr.prev, tr.prevAt] : null,
     ];
   });
   return {
     t, src: rt?.src ?? null,
     routes: Object.fromEntries(routes),
     trains,
-    stats: { trains: trains.length, realtime: matched + added, added },
+    situations: sitOut,
+    stats: { trains: trains.length, realtime: matched + added, added, messages: sitOut.length, reused: list.filter((tr) => tr.prev?.length).length },
   };
 }
 

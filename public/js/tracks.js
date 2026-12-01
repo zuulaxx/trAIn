@@ -57,3 +57,12 @@ export function drivingSide(line, lon, lat) {
   if (line.id === 'C01743') return lat > 48.884 ? -1 : 1; // RER B : partie SNCF au nord de Gare du Nord
   return -1;
 }
+
+/**
+ * Position de la tête d'une rame (m le long de sa voie) : au terminus, la voie s'arrête,
+ * la rame reste entièrement à quai au lieu de dépasser le heurtoir.
+ */
+export function clampHead(path, head, total) {
+  if (!path || path.length < total) return head;
+  return Math.max(total, Math.min(path.length, head));
+}

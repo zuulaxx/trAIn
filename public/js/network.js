@@ -64,6 +64,31 @@ export class Path {
   }
 }
 
+/**
+ * Voie d'une rame : tronçon en cours prolongé par le tronçon précédent et le suivant.
+ * Une rame (surtout agrandie en vue rapprochée) dépasse souvent du tronçon où se trouve
+ * sa tête : ses voitures doivent suivre la voie réelle, pas une ligne droite.
+ * @param {Path[]} seq  tronçons successifs de la course
+ * @param {Path} cur    tronçon en cours (élément de seq)
+ * @returns {{ path: Path, off: number } | null}  off : début du tronçon en cours sur `path`
+ */
+export function trackAround(seq, cur, cache) {
+  const i = seq.indexOf(cur);
+  if (i < 0) return null;
+  if (cache?.has(cur)) return cache.get(cur);
+  const prev = seq[i - 1] || null, next = seq[i + 1] || null;
+  const pts = [];
+  const push = (arr) => { for (const q of arr) { const l = pts[pts.length - 1]; if (!l || l[0] !== q[0] || l[1] !== q[1]) pts.push(q); } };
+  if (prev) push(prev.pts);
+  const startIdx = Math.max(0, pts.length - 1);
+  push(cur.pts);
+  if (next) push(next.pts);
+  const path = new Path(pts);
+  const res = { path, off: prev ? path.cum[startIdx] : 0 };
+  cache?.set(cur, res);
+  return res;
+}
+
 // Noms utilisés sur les plans officiels IDFM quand ils diffèrent du GTFS (recherche)
 const ALIASES = {
   'Gare Montparnasse': ['Montparnasse Bienvenüe', 'Montparnasse'],
@@ -115,7 +140,16 @@ export class Network {
    * tracé GTFS validé, ou tracé corrigé à partir du référentiel officiel IDFM.
    */
   legPoints(p, k) {
-    if (p.fix && p.fix[k] != null) return this.shape(p.fix[k]).pts;
+    // tracé propre au tronçon ; indice négatif : même tracé parcouru en sens inverse
+    // (les deux sens d'un tronçon partagent une seule géométrie, celle de la ligne dessinée)
+    if (p.fix && p.fix[k] != null) {
+      const f = p.fix[k];
+      if (f >= 0) return this.shape(f).pts;
+      const key = 'r' + f;
+      if (!this._rev) this._rev = new Map();
+      if (!this._rev.has(key)) this._rev.set(key, [...this.shape(-f - 1).pts].reverse());
+      return this._rev.get(key);
+    }
     if (p.sh >= 0 && p.off && p.off[k + 1] > p.off[k]) return this.shape(p.sh).slice(p.off[k], p.off[k + 1]).pts;
     return [this.stationPt(p.st[k]), this.stationPt(p.st[k + 1])];
   }
@@ -139,7 +173,8 @@ export class Network {
   lineGeometries(line) {
     // Tracé officiel IDFM de la ligne + tronçons sur voies partagées
     if (this.data.ref?.[line]) {
-      return [...this.data.ref[line], ...(this.data.extra?.[line] || [])].map(decodePolyline);
+      // polyligne encodée, ou indice d'un tracé de tronçon (géométrie suivie par les trains)
+      return [...this.data.ref[line], ...(this.data.extra?.[line] || [])].map((x) => (typeof x === 'number' ? this.shape(x).pts : decodePolyline(x)));
     }
     return this.lineGeometriesFromPatterns(line);
   }
@@ -166,7 +201,7 @@ export class Network {
       }
       if (cur) out.push(this.shape(sh).slice(cur[0], cur[1]).pts);
     }
-    for (const f of fixes) out.push(this.shape(f).pts);
+    for (const f of fixes) out.push(this.shape(f >= 0 ? f : -f - 1).pts);
     return out;
   }
 
