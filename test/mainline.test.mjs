@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseSiri, prepareTimetable, buildPayload, serviceOrigin, parisDate } from '../src/core/sncf.mjs';
-import { Mainline, motion, brandOf, stockOf } from '../public/js/mainline.js';
+import { Mainline, motion, brandOf, stockOf, coherentTimes } from '../public/js/mainline.js';
 
 const call = (kind, uic, name, f) => `<${kind}Call><StopPointRef>FR:ScheduledStopPoint::${uic}</StopPointRef><StopPointName>${name}</StopPointName>${f}</${kind}Call>`;
 const siri = (journeys) => `<?xml version="1.0"?><Siri><ServiceDelivery><ResponseTimestamp>2026-12-01T12:00:00Z</ResponseTimestamp><EstimatedTimetableDelivery>${journeys.join('')}</EstimatedTimetableDelivery></ServiceDelivery></Siri>`;
@@ -189,4 +189,22 @@ test('terminus modifié et retard rattrapé', () => {
   assert.equal(X.destPlanned, 'C');
   assert.equal(X.depDelay, 600);
   assert.equal(X.arrDelay, 400, 'arrivée à Dijon : 400 s de retard au lieu de 600 (rattrapage)');
+});
+
+test('départ retardé : le retard de l\'arrêt suivant est reporté sur le départ', () => {
+  // départ annoncé à l'heure, arrivée suivante +10 min sur un trajet de 20 min
+  const stops = [
+    { aA: 0, aD: 0, A: 0, D: 0, rt: true },
+    { aA: 1200, aD: 1260, A: 1800, D: 1860, rt: true },
+    { aA: 2400, aD: 2400, A: 2400, D: 2400, rt: false }, // sans heure estimée
+  ];
+  coherentTimes(stops);
+  // le train ne roule pas plus de 5 % (1 min au moins) plus lentement que prévu
+  assert.equal(stops[0].D, 1800 - 1260);
+  // arrêt sans temps réel : garde le retard de l'arrêt précédent
+  assert.equal(stops[2].A, 3000);
+  // un trajet long absorbe un petit écart sans toucher au départ
+  const long = [{ aA: 0, aD: 0, A: 300, D: 300, rt: true }, { aA: 7200, aD: 7200, A: 7800, D: 7800, rt: true }];
+  coherentTimes(long);
+  assert.equal(long[0].D, 300);
 });

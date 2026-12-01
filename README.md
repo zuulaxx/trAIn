@@ -142,19 +142,46 @@ freinage.
   les heures annoncées de station en station sont combinées avec les temps de parcours
   habituels (filtre de Kalman avec lissage arrière) : les erreurs d'arrondi se compensent.
   Réglages mesurés sur les données réelles (écart moyen résiduel ≈ 3 s).
-- **Précision affichée** : la fiche d'un train indique la précision estimée de sa position
-  (« ± 80 m »), l'âge de l'information et si un signal réel a été reçu. Quand la position
-  devient incertaine (données anciennes, arrêt imprévu), une zone de présence probable,
-  à l'échelle réelle, est dessinée autour du train sélectionné.
+- **Zone certaine** : quand on sélectionne un train (métro, RER, Transilien, grandes
+  lignes), un cercle semi-transparent de la couleur de sa ligne montre la zone où il se
+  trouve à coup sûr. Son rayon vient de l'erreur estimée de la position (précision des
+  heures annoncées, âge de l'information, arrêt imprévu), doublée pour couvrir les cas
+  défavorables. Il est borné pour rester utile : 40 à 450 m pour un métro, 70 à 900 m
+  pour un RER ou un Transilien, jusqu'à 2,5 km pour un TGV. La fiche du train indique ce
+  rayon, l'âge de l'information et si un signal réel a été reçu.
 - **Limite** : il n'existe pas de position GPS publique des métros et RER. IDFM publie une
   nouvelle version de ses données toutes les 2 minutes : le site la reçoit environ 30 s
   après sa publication. Un arrêt imprévu n'est donc visible qu'à la version suivante
   (les données ont entre 30 s et 2 min 40 d'ancienneté, ≈ 1 min 30 en moyenne).
 
+### Voies en relief : souterrain et viaduc
+
+En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur réelle** :
+
+- les tunnels, viaducs et niveaux (« layer », « level ») viennent d'OpenStreetMap ; chaque
+  tracé reçoit un profil d'altitude, lissé aux entrées de tunnel (`npm run build:data`) ;
+- les portions souterraines et sur viaduc sont dessinées en relief, avec leurs deux voies,
+  et reliées au sol par un voile translucide de la couleur de la ligne. Au sol, le tracé
+  reste visible, estompé, comme l'ombre de la voie ;
+- les rames roulent sur leur voie, à la bonne profondeur, et s'inclinent dans les rampes.
+  Une ligne passe au-dessus ou au-dessous d'une autre comme dans la réalité (par exemple
+  le RER B sous le RER C et la ligne 4 à Saint-Michel, la ligne 11 sous les lignes 3, 5, 8
+  et 9 à République) ;
+- la hauteur est exagérée comme la taille des rames, pour que les proportions restent
+  justes ;
+- l'étiquette et la zone de clic d'une rame souterraine suivent la rame dessinée, même
+  carte inclinée ;
+- **raccords en gare** : les tronçons se rejoignent sur la voie réelle, au plus près du
+  point de la gare (plus d'« éperon » vers le centre de la station, ni de rame qui pivote
+  à quai).
+
 ### Grandes lignes : précisions
 
 - **Position** : la SNCF ne publie pas non plus la position GPS de ses trains. Le site la
-  calcule à partir des horaires et des retards annoncés. Entre deux arrêts, le train
+  calcule à partir des horaires et des retards annoncés. Quand le retard annoncé à l'arrêt
+  suivant dépasse celui du départ (« départ à l'heure, arrivée +10 min »), le train est en
+  fait parti en retard : le départ est décalé d'autant, au lieu d'afficher un train parti à
+  l'heure et en avance sur sa position réelle. Entre deux arrêts, le train
   accélère, roule à vitesse de croisière puis freine. Un TGV roule environ deux fois plus
   vite sur ligne à grande vitesse que sur ligne classique : la progression en tient compte.
 - **Itinéraire** : le trajet entre deux gares suit le tracé réel des voies du Réseau Ferré
@@ -354,7 +381,8 @@ dépend pas de cette mise à jour : il est récupéré toutes les ≈ 95 s.
 public/            site (HTML/CSS/JS, sans étape de build)
   js/network.js    réseau statique, géométrie, recherche
   js/live.js       moteur temps réel : horaires → positions, prochains passages
-  js/models.js     maquettes 3D des rames
+  js/models.js     maquettes 3D des rames (posées à la hauteur de la voie)
+  js/depth.js      voies en relief : souterrain et viaduc, voile vers le sol
   js/mainline.js   grandes lignes : horaires SNCF → positions, tableaux des départs
   js/mainline-models.js  maquettes 3D des TGV, Intercités, TER (compositions, livrées)
   js/main.js       carte MapLibre et interface
