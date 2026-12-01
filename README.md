@@ -257,8 +257,6 @@ tracé principal de la ligne 6 repartait d'Étoile vers Nation puis remontait pa
 
 - un tronçon qui s'écarte de plus de 35 m du tracé officiel de sa ligne est remplacé par
   un itinéraire calculé sur ce référentiel (≈ 10 % des tronçons) ;
-- les lignes sont dessinées directement avec le tracé officiel, boucles de retournement
-  comprises ;
 - chaque gare est contrôlée : toutes sont à moins de 150 m du tracé officiel de leurs lignes.
 
 **Recalage sur les voies réelles (OpenStreetMap)** : le référentiel IDFM lui-même est
@@ -271,18 +269,24 @@ comme sur pont :
 - tronçon à moins de 15 m des voies réelles (90 % du tracé) : conservé ;
 - sinon, itinéraire recalculé sur les voies réelles (pour le métro, uniquement celles de
   la ligne), sans sortir du couloir du tracé d'origine ;
-- la ligne dessinée est corrigée au même endroit.
+- **un seul tracé par tronçon**, pour les deux sens et pour la ligne dessinée : le plus
+  proche des voies réelles. Le train roule donc exactement sur le trait. Avant, le trait
+  venait du référentiel officiel et le train de son propre tracé : dans les faisceaux de
+  plusieurs voies, les deux prenaient parfois deux voies voisines (15 à 30 m d'écart) ;
+- le dessin ne montre que les voies parcourues par les trains de voyageurs : les voies de
+  service (raccordements d'ateliers, voies de garage, boucles de retournement) sont
+  retirées.
 
-Résultat : 37 tronçons recalés sur 995 contrôlés. La part du tracé suivi par les trains à
-plus de 15 m d'une voie réelle passe de 0,6 % à 0,1 %, et de 1,2 % à 0,7 % pour la ligne
-dessinée. Si OpenStreetMap est injoignable, la mise à jour automatique est annulée
+Résultat : 37 tronçons recalés sur 995 contrôlés. La part du tracé à plus de 15 m d'une
+voie réelle passe de 0,6 % à 0,1 % pour les trains, et de 1,2 % à 0,1 % pour la ligne
+dessinée. Aucun tronçon où le train s'écarte du trait de plus de 15 m (354 avant). Si OpenStreetMap est injoignable, la mise à jour automatique est annulée
 plutôt que de publier des tracés non recalés.
 
 **Rames 3D** : une rame (agrandie en vue rapprochée, jusqu'à ≈ 300 m) dépasse souvent du
 tronçon où se trouve sa tête. Ses voitures suivent la voie du tronçon précédent et du
 suivant, dans les courbes comme en gare, et restent à quai au terminus au lieu de
 dépasser le heurtoir. En vue rapprochée, les rames dont une voiture s'écartait de plus de
-50 m de la voie sont passées de 58 sur 559 à 2 sur 580.
+15 m de la voie sont passées de 139 sur 559 à 4 sur 522 (aucune au-delà de 50 m).
 
 Contrôles effectués (décembre 2026) :
 - **Positions des trains** comparées au tracé officiel sur 5 minutes de circulation réelle :

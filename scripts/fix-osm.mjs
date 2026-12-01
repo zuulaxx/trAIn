@@ -153,14 +153,74 @@ function loadOsm() {
 }
 
 function main() {
+  const data = JSON.parse(fs.readFileSync(OUT, 'utf8'));
   const ways = loadOsm();
-  if (!ways) {
+  let ctx = null;
+  if (ways) ctx = recalibrate(data, ways);
+  else {
     // mise à jour automatique : on échoue plutôt que de publier des tracés non recalés
     if (process.env.CI) { console.error('OpenStreetMap injoignable : mise à jour annulée'); process.exit(1); }
     console.warn('⚠  OpenStreetMap injoignable : tracés IDFM conservés');
-    return;
   }
-  const data = JSON.parse(fs.readFileSync(OUT, 'utf8'));
+  unifyLegs(data, ctx);
+  fs.writeFileSync(OUT, JSON.stringify(data));
+}
+
+/**
+ * Une seule géométrie par tronçon, pour les deux sens et pour le dessin de la ligne :
+ * le train roule exactement sur le trait dessiné (plus d'écart de 15 à 30 m dans les
+ * faisceaux de voies, où le tracé officiel et le tracé des trains prenaient deux voies
+ * voisines). Le dessin ne contient plus que les voies parcourues par les trains de
+ * voyageurs : voies de service, de garage et raccordements d'ateliers disparaissent.
+ * Pour chaque paire de gares, on garde le tracé le plus proche des voies réelles (OSM).
+ */
+function unifyLegs(data, ctx) {
+  const net = new Network(data);
+  const groups = new Map(); // ligne|a|b (non orienté) -> [{ pi, k, a, pts }]
+  data.patterns.forEach((p, pi) => {
+    for (let k = 0; k < p.st.length - 1; k++) {
+      const key = p.line + '|' + [p.st[k], p.st[k + 1]].sort().join('|');
+      const pts = net.legPoints(net.patterns[pi], k);
+      if (!pts || pts.length < 2) continue;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({ pi, k, a: p.st[k], pts, n: p.n || 1 });
+    }
+  });
+  const shapes = [], index = new Map();
+  const addShape = (pts) => { const enc = encodePolyline(simplify(pts, 1.5)); if (!index.has(enc)) { index.set(enc, shapes.length); shapes.push(enc); } return index.get(enc); };
+  const ref = {};
+  let chosenOsm = 0;
+  for (const [key, list] of groups) {
+    const line = key.split('|')[0];
+    // tracé de référence : le plus proche des voies réelles, sinon celui de la mission la plus fréquente
+    let best = null;
+    const seenPts = new Set();
+    for (const c of list) {
+      const sig = c.pts.length + ':' + c.pts[0] + c.pts[c.pts.length - 1];
+      if (seenPts.has(sig)) continue;
+      seenPts.add(sig);
+      let score = -c.n / 1e6;
+      if (ctx) {
+        const devs = resample(c.pts, 25).map((q) => ctx(line).idx(q)).sort((x, y) => x - y);
+        score += devs[Math.floor(devs.length * 0.9)] ?? 0;
+      }
+      if (!best || score < best.score) best = { c, score };
+    }
+    if (ctx) chosenOsm++;
+    const base = best.c;
+    const idx = addShape(base.pts);
+    for (const c of list) (data.patterns[c.pi].fix ||= {})[c.k] = c.a === base.a ? idx : -idx - 1;
+    (ref[line] ||= []).push(idx);
+  }
+  // tous les tronçons ont désormais leur tracé : les tracés GTFS d'origine ne servent plus
+  data.shapes = shapes;
+  for (const p of data.patterns) { delete p.sh; delete p.off; }
+  data.ref = ref;
+  data.extra = {};
+  console.log(`Tracé unique par tronçon : ${groups.size} tronçons (dessin = trajets des trains, voies de service retirées)`);
+}
+
+function recalibrate(data, ways) {
   const net = new Network(data);
   const geom = (w) => w.geometry.map((n) => [n.lon, n.lat]);
   const gw = (w) => ({ pts: geom(w), service: !!w.tags.service });
@@ -277,10 +337,10 @@ function main() {
     if (add.size) (data.extra ||= {})[line] = [...(data.extra[line] || []), ...[...add].map((f) => encodePolyline(simplify(f.pts, 1.5)))];
   }
 
-  fs.writeFileSync(OUT, JSON.stringify(data));
   console.log(`Recalage OSM : ${report.checked} tronçons contrôlés, ${report.ok} conformes, ${report.fixed} recalés, ${report.rejected} sans itinéraire OSM cohérent (conservés)`);
   for (const [l, r] of Object.entries(report.byLine)) console.log(`  ${l} : ${r.length} — ${r.slice(0, 6).join(', ')}${r.length > 6 ? '…' : ''}`);
   console.log(`  ligne dessinée : ${removed * 15} m de tracé schématique remplacés`);
+  return ctx;
 }
 
 main();
