@@ -1,0 +1,84 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { JourneySplitter, compactJourney, shouldFetch } from '../src/core/siri.mjs';
+import { Network } from '../public/js/network.js';
+import { LiveState } from '../public/js/live.js';
+
+const journey = (line, calls, id = 'SNCF:abc') => ({
+  LineRef: { value: `STIF:Line::${line}:` },
+  DatedVehicleJourneyRef: { value: id },
+  DestinationName: [{ value: 'Terminus "Test" {x}' }],
+  DirectionRef: { value: 'Aller' },
+  EstimatedCalls: { EstimatedCall: calls },
+});
+
+test('le découpeur extrait les courses quel que soit le découpage du flux', () => {
+  const doc = JSON.stringify({ Siri: { ServiceDelivery: { EstimatedTimetableDelivery: [{ EstimatedJourneyVersionFrame: [{ EstimatedVehicleJourney: [journey('C01371', []), journey('C01742', [])] }] }] } } });
+  for (const size of [1, 7, 33, doc.length]) {
+    const got = [];
+    const sp = new JourneySplitter((t) => got.push(JSON.parse(t)));
+    for (let i = 0; i < doc.length; i += size) sp.push(doc.slice(i, i + size));
+    assert.equal(got.length, 2, `taille ${size}`);
+    assert.equal(got[1].LineRef.value, 'STIF:Line::C01742:');
+  }
+});
+
+test('compactage : tri par heure, filtrage des lignes, statuts', () => {
+  const now = Date.parse('2026-12-01T08:00:00Z') / 1000;
+  const c = compactJourney(journey('C01742', [
+    { StopPointRef: { value: 'STIF:StopArea:SP:2:' }, ExpectedArrivalTime: '2026-12-01T08:05:00Z', DepartureStatus: 'DELAYED' },
+    { StopPointRef: { value: 'STIF:StopArea:SP:1:' }, ExpectedDepartureTime: '2026-12-01T08:01:00Z', DeparturePlatformName: { value: '2B' } },
+  ]), now);
+  assert.equal(c[1], 'C01742');
+  assert.deepEqual(c[5].map((x) => x[0]), ['SP:1', 'SP:2']);
+  assert.equal(c[5][0][4], '2B');
+  assert.equal(c[5][1][3], 1);
+  assert.equal(compactJourney(journey('C99999', []), now), null);
+});
+
+test('calendrier des appels : pause la nuit, 1 min en pointe, 2 min sinon', () => {
+  const at = (iso) => new Date(iso);
+  assert.equal(shouldFetch(at('2026-12-01T02:00:00Z'), 0), false); // 3h Paris
+  const peak = at('2026-12-01T07:30:00Z'); // 8h30 Paris, mardi
+  assert.equal(shouldFetch(peak, peak.getTime() - 60_000), true);
+  const noon = at('2026-12-01T11:00:00Z');
+  assert.equal(shouldFetch(noon, noon.getTime() - 60_000), false);
+  assert.equal(shouldFetch(noon, noon.getTime() - 120_000), true);
+});
+
+// Mini-réseau : 3 gares alignées
+const net = new Network({
+  lines: { L1: { id: 'L1', mode: 'rer', name: 'A', color: '#FF0000', text: '#FFFFFF', order: 0 } },
+  stations: { A: { name: 'Alpha', lon: 2.30, lat: 48.85, lines: ['L1'] }, B: { name: 'Bravo', lon: 2.31, lat: 48.85, lines: ['L1'] }, C: { name: 'Charlie', lon: 2.32, lat: 48.85, lines: ['L1'] } },
+  siri: { 'SP:A': 'A', 'SP:B': 'B', 'SP:C': 'C' },
+  shapes: [],
+  patterns: [{ line: 'L1', dir: 0, st: ['A', 'B', 'C'], sh: -1, off: null, run: [100, 100], n: 10, head: 'Charlie' }],
+});
+
+test('position interpolée entre deux gares, à quai pendant l\'arrêt', () => {
+  const live = new LiveState(net);
+  const t = 1_000_000;
+  live.ingest({ t, src: t, j: [['SNCF:1', 'L1', 'Charlie', 'X', 'A', [['SP:A', 0, 30, 0, '', null, null], ['SP:B', 130, 150, 0, '', null, null], ['SP:C', 250, 250, 0, '', null, null]]]] });
+  const j = live.journeys.get('SNCF:1');
+  assert.equal(live.state(j, t + 10).kind, 'station');
+  const mid = live.state(j, t + 80);
+  assert.equal(mid.kind, 'moving');
+  assert.ok(Math.abs(mid.lon - 2.305) < 0.0005, `lon ${mid.lon}`);
+  assert.equal(live.state(j, t + 140).st, 'B');
+});
+
+test('un train retardé ne recule pas', () => {
+  const live = new LiveState(net);
+  const t = 1_000_000;
+  live.ingest({ t, src: t, j: [['SNCF:1', 'L1', 'Charlie', '', 'A', [['SP:A', 0, 0, 0, '', null, null], ['SP:B', 100, 100, 0, '', null, null]]]] });
+  const a = live.state(live.journeys.get('SNCF:1'), t + 60);
+  // nouvelle donnée : l'arrivée en B est repoussée de 30 s
+  live.ingest({ t: t + 60, src: t + 60, j: [['SNCF:1', 'L1', 'Charlie', '', 'A', [['SP:A', -60, -60, 0, '', null, null], ['SP:B', 70, 70, 0, '', null, null]]]] });
+  const b = live.state(live.journeys.get('SNCF:1'), t + 61);
+  assert.ok(b.lon >= a.lon - 1e-9, 'le train a reculé');
+});
+
+test('recherche insensible aux accents et lignes', () => {
+  assert.equal(net.search('charlie')[0].id, 'C');
+  assert.equal(net.search('RER A')[0].id, 'L1');
+});

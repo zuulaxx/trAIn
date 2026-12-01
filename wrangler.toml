@@ -1,0 +1,21 @@
+name = "train-idf"
+main = "worker/index.mjs"
+compatibility_date = "2025-06-01"
+
+# Le flux IDFM pèse ~57 Mo : son traitement demande ~0,5 s de CPU,
+# ce qui nécessite l'offre Workers Paid (limite de 10 ms en offre gratuite).
+[limits]
+cpu_ms = 30000
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+[triggers]
+crons = ["* * * * *"]
+
+# Créer l'espace KV avec :  npx wrangler kv namespace create LIVE
+# puis remplacer l'id ci-dessous par celui affiché.
+[[kv_namespaces]]
+binding = "LIVE"
+id = "REMPLACER_PAR_ID_KV"
