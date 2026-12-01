@@ -156,6 +156,48 @@ freinage.
   après sa publication. Un arrêt imprévu n'est donc visible qu'à la version suivante
   (les données ont entre 30 s et 2 min 40 d'ancienneté, ≈ 1 min 30 en moyenne).
 
+### Me localiser et « vous êtes à bord »
+
+Le bouton flèche (en haut à droite) affiche votre position en direct (point bleu, avec
+sa précision). Un deuxième appui arrête la localisation ; si la carte a été déplacée, il
+la recentre d'abord.
+
+Quand vous montez dans un train, le site le reconnaît tout seul, centre la carte sur lui
+et le suit. La fiche du train indique le prochain arrêt, le terminus et d'où vient la
+position :
+
+- **Reconnaissance** : toutes les 3 s, votre position est comparée aux trains proches.
+  Un train est retenu si vous êtes sur sa voie (ce qui distingue les lignes), dans son
+  sens de marche (d'après votre déplacement), et assez près de sa position estimée
+  (ce qui distingue deux trains de la même ligne). Il faut que cela dure 5 mesures de
+  suite (environ 15 s) et que vous ayez roulé au moins 120 m. Quelqu'un qui attend sur
+  un quai n'est donc pas « à bord ».
+- **Horaires faux** : si aucun train ne colle à sa position estimée (retard non publié,
+  données en retard), le train le plus proche sur la même voie et dans le même sens est
+  retenu après davantage de mesures (environ 25 s et 300 m). Sa position est alors
+  recalée sur votre GPS et l'écart est indiqué.
+- **Votre GPS corrige la carte** : une fois à bord, le train est placé à votre position,
+  ramenée sur la voie, au lieu de sa position calculée d'après les horaires. C'est la
+  seule position sûre : si le train estimé de derrière (ou de devant) le chevauche, c'est
+  lui qui s'écarte (il recule ou avance), jamais le vôtre. Cette correction n'est visible
+  que sur votre téléphone : les autres utilisateurs voient la position estimée.
+- **Doute** : quand les horaires sont décalés, le train de devant et celui de derrière
+  peuvent tous deux coller à votre trajet. Le plus proche est retenu, mais la fiche
+  l'indique (« Pas sûr à 100 % ») et propose l'autre en un appui. À un embranchement, si
+  le train retenu part sur l'autre branche alors que vous continuez, le site corrige
+  tout seul (« Correction : vous êtes en fait à bord du… »).
+- **Sous terre, sans GPS** : le train reste suivi, avec sa position estimée (point gris).
+  L'écart constaté avec le GPS avant la perte du signal est conservé.
+- **Descente** : si de bonnes positions GPS vous placent durablement hors du train
+  (environ 15 s), le suivi s'arrête. Si vous êtes monté dans un autre train, il est
+  repris (correspondance).
+- **Bouton « Je suis à bord »** : dans la fiche d'un train, quand la localisation est
+  active. Il sert surtout dans le métro, où le GPS ne capte pas et où le train ne peut
+  pas être reconnu automatiquement. Appuyer de nouveau indique que vous n'y êtes plus.
+
+La position n'est utilisée que dans votre navigateur : elle n'est ni envoyée au serveur
+ni enregistrée.
+
 ### Voies en relief : souterrain et viaduc
 
 En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur réelle** :
@@ -398,7 +440,9 @@ public/            site (HTML/CSS/JS, sans étape de build)
   js/network.js    réseau statique, géométrie, recherche
   js/live.js       moteur temps réel : horaires → positions, prochains passages
   js/models.js     maquettes 3D des rames (posées à la hauteur de la voie)
-  js/depth.js      voies en relief : souterrain et viaduc, voile vers le sol
+  js/depth.js      voies en relief : souterrain et viaduc
+  js/stations3d.js stations 3D (quais, voûte, plaques)
+  js/locate.js     localisation : reconnaissance du train à bord
   js/mainline.js   grandes lignes : horaires SNCF → positions, tableaux des départs
   js/mainline-models.js  maquettes 3D des TGV, Intercités, TER (compositions, livrées)
   js/main.js       carte MapLibre et interface

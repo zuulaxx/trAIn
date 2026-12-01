@@ -500,6 +500,10 @@ export class LiveState {
     // déjà affichée au départ de cette gare, on ne la montre pas deux fois.
     const departing = new Set(list.filter((x) => x.s.kind === 'station' && (x.s.origin || (x.s.idx === 0 && !x.j.pre))).map((x) => x.j.line + '|' + x.s.st));
     list = list.filter((x) => !x.s.terminus || !departing.has(x.j.line + '|' + x.s.st));
+    // Train « ancré » : celui où se trouve l'utilisateur, placé d'après son GPS (main.js).
+    // C'est la seule position sûre : les trains estimés autour s'écartent pour lui.
+    const an = this.anchor;
+    if (an) for (const x of list) if (x.j.id === an.id) { x.s0 = x.s; x.s = an.fn({ ...x.s, track: this.track(x.j, x.s.path) }); x.anchored = true; }
     this.separate(list, now, opts.len);
     for (const x of list) x.s.track = this.track(x.j, x.s.path);
     this._pos = { key, now, list, byId: new Map(list.map((x) => [x.j.id, x.s])) };
@@ -551,6 +555,9 @@ export class LiveState {
             if (Math.abs(lon) > 8) follower = lon > 0 ? a : b;
             else follower = this.nextTime(a.j, a.s) > this.nextTime(b.j, b.s) ? a : b;
             const leader = follower === a ? b : a;
+            // le train ancré (position GPS) ne bouge jamais : si l'estimation du train
+            // de devant le chevauche, c'est elle qui est fausse, on l'avance
+            if (follower.anchored) { if (!leader.anchored && this.moveAhead(leader, gap - Math.abs(lon), follower)) moved = true; continue; }
             if (this.moveBack(follower, gap - Math.abs(lon), leader)) moved = true;
             // rame en attente au terminus derrière une autre : elle patiente sur une
             // autre voie ou en arrière-gare, on ne la superpose pas
@@ -625,6 +632,42 @@ export class LiveState {
       path: seg.path, f: seg.path.length ? d / seg.path.length : 0,
       lon: p.lon, lat: p.lat, bearing: p.bearing, queued: true, behind: leader.j.id,
       stopped: s.stopped || (s.kind === 'station'),
+    };
+    return true;
+  }
+
+  /**
+   * Avance un train de `delta` mètres le long de sa course (tronçon en cours, puis le
+   * suivant) : son estimation le plaçait trop en arrière, sur le train ancré qui le suit.
+   */
+  moveAhead(x, delta, follower) {
+    const s = x.s, j = x.j, r = j.route;
+    if (!s.path || delta < 1) return false;
+    const segs = [];
+    const leg = (k) => (j.legs[k] && r[k + 1] ? { path: this.legPath(j, j.legs[k]), d: 0, from: r[k].st, to: r[k + 1].st, next: k + 1 } : null);
+    if (s.kind === 'moving') {
+      segs.push({ path: s.path, d: s.f * s.path.length, from: s.from, to: s.to, next: s.next });
+      const n = leg(s.next ?? 0);
+      if (n) segs.push(n);
+    } else if (s.idx != null) {
+      const n = leg(s.idx);
+      if (n) segs.push(n);
+    }
+    if (!segs.length) return false;
+    let rest = delta, seg = segs[0], d = seg.d;
+    for (let i = 0; i < segs.length; i++) {
+      seg = segs[i];
+      d = seg.d + rest;
+      if (d <= seg.path.length || i === segs.length - 1) break;
+      rest = d - seg.path.length;
+    }
+    d = Math.min(seg.path.length, d);
+    if (seg === segs[0] && Math.abs(d - seg.d) < 1) return false; // déjà au bout
+    const p = seg.path.at(d);
+    x.s = {
+      ...s, kind: 'moving', from: seg.from, to: seg.to, next: seg.next, idx: undefined,
+      path: seg.path, f: seg.path.length ? d / seg.path.length : 0,
+      lon: p.lon, lat: p.lat, bearing: p.bearing, pushed: true, ahead: follower.j.id,
     };
     return true;
   }

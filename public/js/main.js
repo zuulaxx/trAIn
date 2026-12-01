@@ -6,6 +6,7 @@ import { railOffsetExpr, RAIL_PX } from './tracks.js';
 import { Mainline, CATS, BRANDS } from './mainline.js';
 import { MainlineLayer, glFootprint, consistSVG } from './mainline-models.js';
 import { initSheet } from './sheet.js';
+import { BoardDetector, project, dist as gdist } from './locate.js';
 
 /* global maplibregl */
 
@@ -58,7 +59,6 @@ const map = new maplibregl.Map({
   attributionControl: { compact: true, customAttribution: 'Temps réel et réseau © <a href="https://prim.iledefrance-mobilites.fr" target="_blank" rel="noopener">Île-de-France Mobilités</a> · Grandes lignes © <a href="https://data.sncf.com" target="_blank" rel="noopener">SNCF</a> (open data)' },
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
-map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, showAccuracyCircle: false }), 'bottom-right');
 map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
 
 // Pastilles : grandes en vue éloignée, puis petite étiquette au-dessus de la maquette 3D
@@ -389,8 +389,15 @@ function updateVehicles(force = false) {
     const dx = (b.getEast() - b.getWest()) * 0.25, dy = (b.getNorth() - b.getSouth()) * 0.25;
     bounds = [b.getWest() - dx, b.getSouth() - dy, b.getEast() + dx, b.getNorth() + dy];
   }
-  for (const { j, s } of live.positions(now, { len: models ? visualLengths(zoom) : null })) {
+  const ab = loc.aboard;
+  let abFound = false;
+  for (const x of live.positions(now, { len: models ? visualLengths(zoom) : null })) {
+    const j = x.j;
     const line = net.lines[j.line];
+    // train à bord duquel on se trouve : placé d'après le GPS du téléphone (live.anchor)
+    const isAb = ab?.type === 'vehicle' && ab.id === j.id;
+    const s = x.s;
+    if (isAb) { loc.trainPos = [s.lon, s.lat]; abFound = true; loc.lastPos = { lon: s.lon, lat: s.lat, line: j.line }; }
     if (!modes.has(line.mode)) continue;
     const isSel = selected?.type === 'vehicle' && selected.id === j.id;
     if (isSel) selPos = s;
@@ -401,12 +408,13 @@ function updateVehicles(force = false) {
     const alt = inView ? net.elevAt(j.line, s.lon, s.lat) * vz : 0;
     const lift = Math.abs(alt) > 0.5 ? (ll) => screenGround(M, ll, alt) : null;
     s.view = lift ? lift([s.lon, s.lat]) : [s.lon, s.lat];
+    if (isAb) loc.trainPos = s.view;
     features.push({
       type: 'Feature',
       properties: {
         ...props, icon: (isSel ? 'vehsel-' : 'veh-') + j.line, tag: (isSel ? 'tagsel-' : 'tag-') + j.line,
         bearing: s.bearing, moving: s.kind === 'moving' && !s.stopped, halo, color: line.color,
-        um: isSel ? certainRadius(s, line.mode) : 0,
+        um: isSel ? zoneRadius(s, line.mode) : 0,
         rank: isSel ? 100 : MODE_RANK[line.mode], label: '→ ' + j.dest,
       },
       geometry: { type: 'Point', coordinates: s.view },
@@ -420,7 +428,12 @@ function updateVehicles(force = false) {
   // Grandes lignes
   const gl3d = [];
   if (gl && modes.has('gl') && !highlight) {
-    for (const x of gl.positions(now)) {
+    for (let x of gl.positions(now)) {
+      if (ab?.type === 'gltrain' && (x.tr.id === ab.id || x.with?.includes(ab.id))) {
+        x = { ...x, s: aboardView(x.s) };
+        loc.trainPos = [x.s.lon, x.s.lat];
+        abFound = true;
+      }
       const { tr, s } = x;
       const id = 'gl:' + tr.id;
       const isSel = selected?.type === 'gltrain' && (selected.id === tr.id || x.with?.includes(selected.id));
@@ -432,7 +445,7 @@ function updateVehicles(force = false) {
         properties: {
           ...props, icon: (isSel ? 'glsel-' : 'gl-') + k, tag: (isSel ? 'gltagsel-' : 'gltag-') + k,
           bearing: s.bearing, moving: s.kind === 'moving', halo: isSel ? 'sel' : s.delay >= 300 ? 'delay' : '', color: tr.color,
-          um: isSel ? certainRadius(s, tr.hs ? 'hs' : 'gl') : 0, rank: isSel ? 100 : 3, label: '→ ' + gl.destName(tr),
+          um: isSel ? zoneRadius(s, tr.hs ? 'hs' : 'gl') : 0, rank: isSel ? 100 : 3, label: '→ ' + gl.destName(tr),
         },
         geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
       });
@@ -442,19 +455,26 @@ function updateVehicles(force = false) {
       }
     }
   }
+  if (ab) {
+    // train introuvable (terminus, course supprimée…) depuis 30 s : on n'est plus à bord
+    if (abFound) loc.aboardSeen = now;
+    else if (now - (loc.aboardSeen || now) > 30) endAboard('Votre train n\'est plus sur la carte (terminus ?) : suivi arrêté.');
+    else loc.aboardSeen ||= now;
+  }
+  if (loc.state !== 'off') placeMarker();
   map.getSource('vehicles').setData({ type: 'FeatureCollection', features });
   map.getSource('veh-hit').setData({ type: 'FeatureCollection', features: hits });
   trainLayer.visible = models;
   trainLayer.update(trains3d, zoom);
   glLayer.visible = models;
   glLayer.update(gl3d, zoom);
-  if (selected?.type === 'gltrain' && selPos && follow && !followFlying()) map.easeTo({ center: [selPos.lon, selPos.lat], offset: viewOffset(), duration: 200, easing: (x) => x });
+  if (selected?.type === 'gltrain' && selPos && follow && !followFlying()) followEase([selPos.lon, selPos.lat]);
   if (selected?.type === 'gltrain' && !selPos && follow) { follow = false; toast('Le train n\'est plus sur la carte : suivi arrêté', false, 4000); renderPanel(true); }
   refreshGlRoute();
   if (selected?.type === 'vehicle') {
     if (selPos) {
       lastVehiclePos = { lon: selPos.lon, lat: selPos.lat, line: live.journeys.get(selected.id)?.line };
-      if (follow && !followFlying()) map.easeTo({ center: selPos.view || [selPos.lon, selPos.lat], offset: viewOffset(), duration: 200, easing: (x) => x });
+      if (follow && !followFlying()) followEase(selPos.view || [selPos.lon, selPos.lat]);
     }
   }
 }
@@ -500,6 +520,7 @@ async function poll() {
       lastData = data.t;
       live.ingest(data);
       reattachSelection();
+      reattachAboard();
       updateVehicles(true);
       renderPanel();
     }
@@ -698,11 +719,17 @@ function renderVehicle(id, now) {
     else if (s.kind === 'station') where = `À quai à <b>${esc(net.stations[s.st].name)}</b>`;
     else where = `Entre <b>${esc(net.stations[s.from].name)}</b> et <b>${esc(net.stations[s.to].name)}</b>`;
     const m = certainRadius(s, line.mode);
-    where += `<div class="precision ${s.unc >= UNC_SHOW ? 'low' : ''}">${s.signal ? '📡 Signal réel reçu · ' : ''}Dans le cercle de ${fmtDist(m)} de rayon${s.unc >= UNC_SHOW ? ' (position incertaine)' : ''} · info IDFM il y a ${s.age < 90 ? s.age + ' s' : Math.round(s.age / 60) + ' min'}</div>`;
+    if (!(isAboard('vehicle', id) && gpsFresh())) where += `<div class="precision ${s.unc >= UNC_SHOW ? 'low' : ''}">${s.signal ? '📡 Signal réel reçu · ' : ''}Dans le cercle de ${fmtDist(m)} de rayon${s.unc >= UNC_SHOW ? ' (position incertaine)' : ''} · info IDFM il y a ${s.age < 90 ? s.age + ' s' : Math.round(s.age / 60) + ' min'}</div>`;
   }
   const delay = live.delay(j, now);
   const stops = live.stops(j);
   const curSt = s?.kind === 'station' ? s.st : s?.to;
+  if (isAboard('vehicle', id)) {
+    const nx = stops.find((c) => c.st === curSt && c.A >= now - 60);
+    const last = stops.filter((c) => c.status !== STATUS.CANCELLED).pop();
+    const atSt = s?.kind === 'station';
+    where = aboardHTML(nx && !atSt ? net.stations[nx.st].name : null, nx?.A, last && net.stations[last.st].name, last?.A, now) + where;
+  }
   let html = `<div class="p-head"><h2 id="panel-title" style="display:flex;gap:10px;align-items:center">${badgeHTML(line, 'lg')} <span>→ ${esc(j.dest)}</span></h2>
     <div class="sub">${esc(net.lineLabel(j.line))}${j.mission ? ` · Mission <b>${esc(j.mission)}</b>` : ''}
     ${delay >= 60 ? `<span class="tag warn">Retard +${Math.round(delay / 60)} min</span>` : ''}</div>
@@ -710,6 +737,7 @@ function renderVehicle(id, now) {
     <div class="actions">
       <button class="btn ${follow ? 'primary' : ''}" id="btn-follow" aria-pressed="${follow}">${follow ? '✓ Suivi activé' : 'Suivre ce train'}</button>
       <button class="btn" data-line="${j.line}">Voir la ligne</button>
+      ${aboardButton('vehicle', id)}
     </div></div><div class="p-body"><ol class="stops" style="--lc:${line.color}">`;
   let seenCur = false;
   for (const c of stops) {
@@ -790,6 +818,18 @@ function renderGlStation(uic, now) {
 // ------------------------------------------------------------------ suivi et trajet en surbrillance
 let followFlyUntil = 0; // zoom d'entrée en cours : on ne recentre pas pendant l'animation
 const followFlying = () => performance.now() < followFlyUntil;
+/**
+ * Recentrage continu sur le train suivi. Sur un appareil lent, une image peut prendre
+ * plus de temps que l'intervalle de mise à jour : on attend que l'animation précédente
+ * ait avancé (2 images dessinées) avant d'en relancer une, sinon la caméra ne bougerait plus.
+ */
+let easeFrames = 2;
+map.on('render', () => { easeFrames++; });
+function followEase(center) {
+  if (easeFrames < 2 && map.isEasing()) return;
+  easeFrames = 0;
+  map.easeTo({ center, offset: viewOffset(), duration: 200, easing: (x) => x });
+}
 
 /** Début du suivi : zoom et caméra centrés sur le train, trajet en surbrillance. */
 function startFollow() {
@@ -998,7 +1038,7 @@ function renderGlTrain(id, now) {
     if (s.kind === 'station') where = s.origin ? `À quai à <b>${esc(gl.name(s.st))}</b>, départ à ${fmt(first.D)}` : s.terminus ? `Arrivé à <b>${esc(gl.name(s.st))}</b>` : `En gare de <b>${esc(gl.name(s.st))}</b>`;
     else where = `Entre <b>${esc(gl.name(s.from))}</b> et <b>${esc(gl.name(s.to))}</b>`;
     const m = certainRadius(s, tr.hs ? 'hs' : 'gl');
-    where += `<div class="precision ${s.theoretical ? 'low' : ''}">${s.theoretical ? 'Pas d\'information temps réel : position d\'après l\'horaire prévu' : `Position d'après le temps réel SNCF · info il y a ${ageTxt(s.age)}`} · dans le cercle de ${fmtDist(m)} de rayon</div>`;
+    if (!(isAboard('gltrain', id) && gpsFresh())) where += `<div class="precision ${s.theoretical ? 'low' : ''}">${s.theoretical ? 'Pas d\'information temps réel : position d\'après l\'horaire prévu' : `Position d'après le temps réel SNCF · info il y a ${ageTxt(s.age)}`} · dans le cercle de ${fmtDist(m)} de rayon</div>`;
   } else if (now < first.D) where = `Pas encore en circulation : à quai à <b>${esc(gl.name(first.st))}</b> environ 20 min avant son départ (${fmt(first.D)})`;
   else where = 'Parcours terminé';
   const delay = s ? s.delay : now < first.D ? tr.depDelay : tr.arrDelay;
@@ -1007,6 +1047,11 @@ function renderGlTrain(id, now) {
   const q = (x, kind) => (kind === 'dep' ? x.qD || x.qA : x.qA || x.qD);
   const destChanged = tr.dest !== tr.destPlanned, originChanged = tr.origin !== tr.originPlanned;
   const canFollow = glFollowable(tr, now);
+  if (isAboard('gltrain', id)) {
+    const nextSt = s && (s.kind === 'station' ? null : s.to);
+    const nx = nextSt && tr.route_.find((c) => c.st === nextSt && c.A >= now - 60);
+    where = aboardHTML(nx ? gl.name(nx.st) : null, nx?.A, gl.name(last.st), last.A, now) + where;
+  }
   let html = `<div class="p-head"><h2 id="panel-title" style="display:flex;gap:10px;align-items:center">${glBadge(tr, 'lg')} <span>${esc(glTitle(tr))}</span></h2>
     <div class="sub"><b>${esc(gl.originName(tr))} → ${esc(gl.destName(tr))}</b></div>
     ${destChanged || originChanged ? `<div class="sub">${destChanged ? `<span class="tag warn">Terminus modifié</span> au lieu de <s>${esc(gl.name(tr.destPlanned))}</s>` : ''}${originChanged ? ` <span class="tag warn">Origine modifiée</span> au lieu de <s>${esc(gl.name(tr.originPlanned))}</s>` : ''}</div>` : ''}
@@ -1021,6 +1066,7 @@ function renderGlTrain(id, now) {
     <div class="actions">
       <button class="btn ${follow && canFollow ? 'primary' : ''}${canFollow ? '' : ' unavailable'}" id="btn-follow" aria-pressed="${follow && canFollow}"${canFollow ? '' : ' aria-disabled="true"'}>${follow && canFollow ? '✓ Suivi activé' : 'Suivre ce train'}</button>
       <button class="btn ${glRoute.id === tr.id ? 'primary' : ''}" id="btn-gl-route" aria-pressed="${glRoute.id === tr.id}">${glRoute.id === tr.id ? '✓ Masquer le trajet' : 'Voir le trajet'}</button>
+      ${aboardButton('gltrain', id)}
     </div></div><div class="p-body">
     ${messagesHTML(tr)}
     <section class="compo"><h3>${units > 1 ? `Train long : ${units} rames attelées` : '1 rame'}</h3>
@@ -1163,6 +1209,20 @@ document.addEventListener('click', (e) => {
   if (s) return showStation(s.dataset.station);
   const l = e.target.closest('[data-line]');
   if (l) return showLine(l.dataset.line);
+  const bd = e.target.closest('[data-board]');
+  if (bd) {
+    const k = bd.dataset.board;
+    if (loc.aboard) loc.det.dismiss(loc.aboard.key);
+    boardTrain(k, true, 'fix');
+    return;
+  }
+  if (e.target.closest('#btn-aboard')) {
+    if (!selected) return;
+    if (isAboard(selected.type, selected.id)) endAboard('D\'accord : vous n\'êtes plus à bord de ce train.', true);
+    else if (!followable()) toast('Ce train n\'est pas en circulation pour le moment.', false, 4000);
+    else boardTrain(keyOf(selected), false);
+    return;
+  }
   if (e.target.closest('#btn-follow')) {
     if (!follow && !followable()) {
       toast(notFollowableMsg(), false, 6000);
@@ -1235,8 +1295,280 @@ function bindMapEvents() {
     const p = e.features[0].properties;
     pop.setLngLat(e.lngLat).setHTML(`<div class="hover-pop">${net.stations[p.id].lines.map((l) => badgeHTML(net.lines[l], 'sm')).join('')} ${esc(p.name)}</div>`).addTo(map);
   });
-  map.on('dragstart', (e) => { if (follow && e.originalEvent) { follow = false; renderPanel(true); } });
+  map.on('dragstart', (e) => {
+    if (!e.originalEvent) return;
+    if (loc.state === 'track') setLocState('on');
+    if (follow) { follow = false; renderPanel(true); }
+  });
 }
+
+// ------------------------------------------------------------------ localisation
+/**
+ * Bouton « Me localiser » : position en direct, et détection automatique du train à
+ * bord duquel on se trouve (voir locate.js). Une fois à bord, la carte suit ce train,
+ * placé d'après le GPS du téléphone tant qu'il capte ; en souterrain (sans GPS), la
+ * position estimée d'après les horaires temps réel prend le relais.
+ */
+const loc = {
+  state: 'off',      // off | wait (recherche) | on (position connue) | track (carte centrée)
+  watch: null, fix: null, det: new BoardDetector(),
+  aboard: null,      // { key, type, id, auto }
+  corr: { shift: 0, t: 0 }, trainPos: null, lastPos: null, aboardSeen: 0,
+  marker: null, el: null, flyUntil: 0,
+};
+const keyOf = (sel) => (sel.type === 'gltrain' ? 'g:' : 'v:') + sel.id;
+const selOf = (key) => ({ type: key.startsWith('g:') ? 'gltrain' : 'vehicle', id: key.slice(2) });
+const isAboard = (type, id) => loc.aboard?.type === type && loc.aboard.id === id;
+const gpsFresh = () => !!loc.fix && nowSec() - loc.fix.t < 20 && loc.fix.acc <= 100;
+
+function setLocState(st) {
+  loc.state = st;
+  const b = $('#btn-locate');
+  b.dataset.state = st;
+  b.classList.toggle('is-aboard', !!loc.aboard && st !== 'off');
+  b.setAttribute('aria-pressed', String(st === 'track'));
+  const t = { off: 'Me localiser', wait: 'Recherche de votre position…', on: 'Centrer sur ma position', track: 'Arrêter la localisation' }[st];
+  b.title = t;
+  b.querySelector('.sr-only').textContent = t;
+}
+
+function locStart() {
+  if (!('geolocation' in navigator)) { toast('La localisation n\'est pas disponible sur cet appareil.', true); return; }
+  setLocState('wait');
+  loc.watch = navigator.geolocation.watchPosition(onFix, onFixError, { enableHighAccuracy: true, maximumAge: 2000, timeout: 25000 });
+}
+
+function locStop() {
+  if (loc.watch != null) navigator.geolocation.clearWatch(loc.watch);
+  const wasFollowing = loc.aboard && follow && selected && isAboard(selected.type, selected.id);
+  Object.assign(loc, { watch: null, fix: null, aboard: null, trainPos: null });
+  syncAnchor();
+  loc.det.reset();
+  loc.marker?.remove();
+  loc.marker = null;
+  if (wasFollowing) follow = false;
+  setLocState('off');
+  renderPanel(true);
+}
+
+function onFixError(e) {
+  if (e.code === 1) {
+    toast('Localisation refusée : autorise-la pour ce site dans les réglages du navigateur, puis réessaie.', true, 8000);
+    locStop();
+  } else if (loc.state === 'wait') toast('Position pas encore trouvée (signal GPS faible), recherche en cours…', false, 4000);
+}
+
+function onFix(p) {
+  const c = p.coords;
+  const lag = Math.max(0, Math.min(30, (Date.now() - p.timestamp) / 1000));
+  const fix = { t: nowSec() - lag, lon: c.longitude, lat: c.latitude, acc: c.accuracy || 999, speed: c.speed, heading: c.heading };
+  loc.fix = fix;
+  if (loc.state === 'wait') {
+    setLocState('track');
+    if (!loc.aboard) {
+      loc.flyUntil = performance.now() + 1600;
+      map.flyTo({ center: [fix.lon, fix.lat], offset: viewOffset(), zoom: Math.max(map.getZoom(), 15.5), duration: 1500, essential: true });
+    }
+  } else if (loc.state === 'track' && !(follow && loc.aboard) && performance.now() > loc.flyUntil) {
+    map.easeTo({ center: [fix.lon, fix.lat], offset: viewOffset(), duration: 800 });
+  }
+  if (live) handleBoard(loc.det.update(fix, boardCandidates(fix)));
+  placeMarker();
+}
+
+/** Trains proches de l'utilisateur, avec leur voie et leur position estimée le long de celle-ci. */
+function boardCandidates(fix) {
+  const now = nowSec(), p = [fix.lon, fix.lat], out = [];
+  const add = (key, s, kind) => {
+    if (!s?.path) return;
+    const radius = certainRadius(s, kind);
+    if (gdist([s.lon, s.lat], p) > radius + Math.min(fix.acc, 300) + 4000) return;
+    out.push({ key, path: s.track?.path || s.path, vAlong: (s.track?.off || 0) + s.f * s.path.length, radius });
+  };
+  for (const { j, s, s0 } of live.positions(now)) {
+    const mode = net.lines[j.line].mode;
+    if (modes.has(mode)) add('v:' + j.id, s0 || s, mode); // position estimée, avant recalage GPS
+  }
+  if (gl && modes.has('gl')) for (const { tr, s } of gl.positions(now)) add('g:' + tr.id, s, tr.hs ? 'hs' : 'gl');
+  return out;
+}
+
+function handleBoard(e) {
+  if (!e) return;
+  if (e.type === 'leave') endAboard('Vous semblez être descendu du train : suivi arrêté.');
+  // changement de train sans s'être arrêté : ce n'est pas une correspondance, le premier
+  // choix était faux (ex. à un embranchement, le train suivi part sur l'autre branche)
+  else boardTrain(e.key, true, e.from ? (loc.det.motion().moving ? 'fix' : 'transfer') : '', e.loose ? e.gap : 0);
+}
+
+function trainName(sel) {
+  if (sel.type === 'gltrain') { const tr = gl?.trains.get(sel.id); return tr ? `${glTitle(tr)} → ${gl.destName(tr)}` : 'ce train'; }
+  const j = live?.journeys.get(sel.id);
+  return j ? `${net.lineLabel(j.line)} → ${j.dest}` : 'ce train';
+}
+
+/** Montée à bord (détectée ou indiquée) : la carte se centre sur le train et le suit. */
+/** Le moteur temps réel place le train à bord d'après le GPS (avant l'espacement des trains). */
+function syncAnchor() {
+  const a = loc.aboard;
+  if (live) live.anchor = a?.type === 'vehicle' ? { id: a.id, fn: aboardView } : null;
+}
+
+function boardTrain(key, auto, why = '', gap = 0) {
+  const sel = selOf(key);
+  loc.aboard = { key, ...sel, auto };
+  syncAnchor();
+  loc.det.setAboard(key, auto);
+  loc.corr = { shift: 0, t: 0 };
+  loc.aboardSeen = 0;
+  if (!(selected?.type === sel.type && selected.id === sel.id)) openPanel(sel);
+  follow = true;
+  startFollow();
+  if (loc.state !== 'off') setLocState('track');
+  renderPanel(true);
+  toast(`📍 ${why === 'transfer' ? 'Correspondance : vous' : why === 'fix' ? 'Correction : vous' : 'Vous'} êtes ${why === 'fix' ? 'en fait ' : ''}à bord du ${trainName(sel)}${gap ? ` · sa position a été recalée grâce à votre GPS (écart de ${fmtDist(gap)} avec le temps réel)` : ''}`, false, gap ? 7000 : 5000);
+}
+
+function endAboard(msg, dismiss = false) {
+  const a = loc.aboard;
+  if (!a) return;
+  if (dismiss) loc.det.dismiss(a.key); else loc.det.setAboard(null);
+  loc.aboard = null;
+  loc.trainPos = null;
+  syncAnchor();
+  if (follow && selected && selected.type === a.type && selected.id === a.id) follow = false;
+  setLocState(loc.state);
+  if (msg) toast(msg, false, 5000);
+  renderPanel(true);
+}
+
+/** Après une mise à jour des données, retrouve le train à bord si son identifiant a changé. */
+function reattachAboard() {
+  const a = loc.aboard;
+  if (a?.type !== 'vehicle' || live.journeys.has(a.id) || !loc.lastPos) return;
+  const now = nowSec();
+  let best = null;
+  for (const { j, s } of live.positions(now)) {
+    if (j.line !== loc.lastPos.line) continue;
+    const d = distance([s.lon, s.lat], [loc.lastPos.lon, loc.lastPos.lat]);
+    if (d < 1500 && (!best || d < best.d)) best = { d, id: j.id };
+  }
+  if (!best) return;
+  const key = 'v:' + best.id;
+  loc.det.rename(a.key, key);
+  Object.assign(a, { id: best.id, key });
+  syncAnchor();
+}
+
+/**
+ * Position du train à bord : celle du téléphone, ramenée sur la voie (et prolongée à
+ * la vitesse GPS depuis la dernière mesure). Transition douce entre position GPS et
+ * position estimée, dans les deux sens (perte du signal en entrant sous terre…).
+ */
+function aboardView(s) {
+  const path = s.track?.path || s.path;
+  if (!path || !s.path) return s;
+  const now = nowSec();
+  const off = s.track?.off || 0;
+  const dv = off + s.f * s.path.length;
+  const fresh = gpsFresh();
+  let target = 0, gps = false;
+  if (fresh) {
+    const f = loc.fix;
+    const pr = project(path, [f.lon, f.lat]);
+    if (pr && pr.off < 80) {
+      const v = f.speed > 0.5 ? f.speed : 0;
+      target = pr.along + v * Math.min(8, now - f.t) - dv;
+      gps = true;
+    }
+  }
+  const c = loc.corr;
+  const dt = c.t ? Math.max(0, Math.min(2, now - c.t)) : 2;
+  c.t = now;
+  // sans GPS (tunnel) : l'écart constaté avec l'estimation est conservé, et ne
+  // s'efface que lentement (le train ne « saute » pas en arrière en entrant sous terre)
+  if (!gps) target = c.shift * Math.exp(-dt / 180);
+  c.shift += (target - c.shift) * (1 - Math.exp(-dt / (gps ? 1 : 0.5)));
+  if (Math.abs(c.shift) < 0.5) return { ...s, gps };
+  const d = Math.max(0, Math.min(path.length, dv + c.shift));
+  const p = path.at(d);
+  return { ...s, f: (d - off) / s.path.length, lon: p.lon, lat: p.lat, bearing: s.kind === 'moving' ? p.bearing : s.bearing, gps };
+}
+
+/** Rayon du cercle autour du train sélectionné : précision GPS si placé d'après le téléphone. */
+function zoneRadius(s, kind) {
+  return s.gps ? Math.round(Math.max(20, Math.min(loc.fix?.acc || 50, 120))) : certainRadius(s, kind);
+}
+
+/** Point bleu « vous êtes ici » (sur le train, en gris, quand le GPS ne capte plus à bord). */
+function placeMarker() {
+  const fresh = gpsFresh();
+  let ll = null, acc = 0, est = false;
+  if (loc.aboard && loc.trainPos && !fresh) { ll = loc.trainPos; est = true; }
+  else if (loc.fix) { ll = [loc.fix.lon, loc.fix.lat]; acc = loc.fix.acc; }
+  if (!ll) return;
+  if (!loc.marker) {
+    loc.el = document.createElement('div');
+    loc.el.className = 'me';
+    loc.el.innerHTML = '<span class="me-acc"></span><span class="me-hd"></span><span class="me-dot"></span>';
+    loc.el.setAttribute('aria-label', 'Votre position');
+    loc.marker = new maplibregl.Marker({ element: loc.el, pitchAlignment: 'map', rotationAlignment: 'map' }).setLngLat(ll).addTo(map);
+  }
+  loc.marker.setLngLat(ll);
+  const mpp = (40075016.686 * Math.cos(ll[1] * Math.PI / 180)) / (512 * Math.pow(2, map.getZoom()));
+  loc.el.style.setProperty('--acc', Math.min(600, acc / mpp).toFixed(1) + 'px');
+  loc.el.classList.toggle('est', est);
+  loc.el.classList.toggle('stale', !est && !!loc.fix && nowSec() - loc.fix.t > 60);
+  const h = loc.fix?.heading;
+  const hd = !est && Number.isFinite(h) && loc.fix.speed > 1;
+  loc.el.classList.toggle('hd', hd);
+  if (hd) loc.marker.setRotation(h);
+}
+
+/** Bandeau « Vous êtes à bord » des fiches train. */
+function aboardHTML(next, nextT, dest, destT, now) {
+  const f = loc.fix;
+  const pos = gpsFresh() ? `Position : GPS de votre téléphone (± ${Math.round(f.acc)} m)` : 'Pas de signal GPS (souterrain ?) : position estimée d\'après le temps réel';
+  const inMin = nextT == null ? '' : nextT - now < 45 ? ' · imminent' : ` · dans ${Math.max(1, Math.round((nextT - now) / 60))} min`;
+  return `<div class="aboard" role="status"><b>📍 Vous êtes à bord</b>
+    ${next ? `<span>Prochain arrêt : <b>${esc(next)}</b>${inMin}</span>` : ''}
+    ${dest ? `<span>Terminus ${esc(dest)}${destT ? ' à ' + fmt(destT) : ''}</span>` : ''}
+    <small>${pos}</small>${altsHTML()}</div>`;
+}
+/**
+ * Doute : d'autres trains correspondent aussi à vos positions (horaires décalés). On le
+ * dit, et on propose de corriger en un appui.
+ */
+function altsHTML() {
+  const alts = loc.det.alternatives().slice(0, 2);
+  if (!alts.length) return '';
+  const name = (k) => { const sel = selOf(k); return trainName(sel); };
+  return `<div class="alts"><span>Pas sûr à 100 % : avec les horaires actuels, ${alts.length > 1 ? 'd\'autres trains collent' : 'un autre train colle'} aussi à votre trajet.</span>
+    ${alts.map((a) => `<button class="link" data-board="${esc(a.key)}">Je suis plutôt dans le ${esc(name(a.key))} (estimé ${fmtDist(Math.abs(a.sg))} ${a.sg > 0 ? 'derrière' : 'devant'})</button>`).join('')}</div>`;
+}
+function aboardButton(type, id) {
+  if (loc.state === 'off') return '';
+  const on = isAboard(type, id);
+  return `<button class="btn ${on ? 'primary' : ''}" id="btn-aboard" aria-pressed="${on}" title="${on ? 'Appuyer si vous n\'êtes plus dans ce train' : 'Indiquer que vous êtes dans ce train'}">${on ? '✓ À bord' : 'Je suis à bord'}</button>`;
+}
+
+$('#btn-locate').addEventListener('click', () => {
+  if (loc.state === 'off') return locStart();
+  if (loc.state === 'wait') return locStop();
+  if (loc.state === 'track') return locStop();
+  // position connue, carte déplacée : on recentre (sur le train si on est à bord)
+  setLocState('track');
+  if (loc.aboard) {
+    const a = loc.aboard;
+    if (!(selected?.type === a.type && selected.id === a.id)) openPanel({ type: a.type, id: a.id });
+    follow = true;
+    startFollow();
+    renderPanel(true);
+  } else if (loc.fix) {
+    loc.flyUntil = performance.now() + 1200;
+    map.flyTo({ center: [loc.fix.lon, loc.fix.lat], offset: viewOffset(), zoom: Math.max(map.getZoom(), 15.5), duration: 1100, essential: true });
+  }
+});
 
 // ------------------------------------------------------------------ recherche
 const input = $('#search');
@@ -1362,7 +1694,7 @@ async function start() {
 
 // aide au débogage depuis la console
 window.trAIn = {
-  map, trainLayer, get gl() { return gl; }, get live() { return live; }, get net() { return net; }, showGlStation: (u) => showGlStation(u),
+  map, trainLayer, get loc() { return loc; }, get gl() { return gl; }, get live() { return live; }, get net() { return net; }, showGlStation: (u) => showGlStation(u),
   pickGl: (cat = 'inoui') => {
     const x = gl?.positions(nowSec()).find((y) => y.tr.cat === cat && y.s.kind === 'moving' && y.units > 1) || gl?.positions(nowSec()).find((y) => y.tr.cat === cat && y.s.kind === 'moving');
     if (x) showGlTrain(x.tr.id);
