@@ -163,8 +163,10 @@ En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur rée
 - les tunnels, viaducs et niveaux (« layer », « level ») viennent d'OpenStreetMap ; chaque
   tracé reçoit un profil d'altitude, lissé aux entrées de tunnel (`npm run build:data`) ;
 - les portions souterraines et sur viaduc sont dessinées en relief, avec leurs deux voies,
-  et reliées au sol par un voile translucide de la couleur de la ligne. Au sol, le tracé
-  reste visible, estompé, comme l'ombre de la voie ;
+  uniquement à leur niveau (rien au sol ni entre la voie et le sol, pour ne pas surcharger) ;
+- tracés contrôlés sur tout le réseau : pas de décrochement ni de courbe plus serrée que
+  ce qu'un train peut prendre (lissage au-delà de 60 m de rayon en métro, 150 m en train),
+  pente limitée à 4 % (les changements de niveau deviennent des rampes) ;
 - les rames roulent sur leur voie, à la bonne profondeur, et s'inclinent dans les rampes.
   Une ligne passe au-dessus ou au-dessous d'une autre comme dans la réalité (par exemple
   le RER B sous le RER C et la ligne 4 à Saint-Michel, la ligne 11 sous les lignes 3, 5, 8
