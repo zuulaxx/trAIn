@@ -110,10 +110,19 @@ function graph(ways) {
   const node = (p) => { const k = key(p); if (!nodes.has(k)) nodes.set(k, { p, adj: [] }); return k; };
   const ends = [];
   for (const w of ways) {
-    // voies de service : utilisables pour la continuité, mais évitées
-    const pts = w.pts || w, wt = w.service ? 3 : 1;
+    // voies de service : utilisables pour la continuité, mais évitées ; w.wt : préférence
+    // (voies propres d'une ligne de RER plus « courtes », voies d'une autre ligne évitées)
+    const raw = w.pts || w, wt = (w.service ? 3 : 1) * (w.wt || 1);
+    // points intermédiaires tous les 20 m : départ et arrivée au plus près de la gare, même
+    // sur une voie OSM décrite par quelques points espacés (RER A à Châtelet : 4 sur 450 m)
+    const pts = [raw[0]];
+    for (let i = 1; i < raw.length; i++) {
+      const a = raw[i - 1], b = raw[i], n = Math.floor(dist(a, b) / 20);
+      for (let j = 1; j <= n; j++) pts.push([a[0] + ((b[0] - a[0]) * j) / (n + 1), a[1] + ((b[1] - a[1]) * j) / (n + 1)]);
+      pts.push(b);
+    }
     let prev = null;
-    for (const p of pts) { const k = node(p); if (prev && prev !== k) { const d = dist(nodes.get(prev).p, p); nodes.get(prev).adj.push([k, d * wt]); nodes.get(k).adj.push([prev, d * wt]); } prev = k; }
+    for (const p of pts) { const k = node(p); if (w.own) nodes.get(k).own = true; if (prev && prev !== k) { const d = dist(nodes.get(prev).p, p); nodes.get(prev).adj.push([k, d * wt]); nodes.get(k).adj.push([prev, d * wt]); } prev = k; }
     ends.push(key(pts[0]), key(pts[pts.length - 1]));
   }
   const C = 0.003, cells = new Map();
@@ -126,37 +135,68 @@ function graph(ways) {
     for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const k2 of cells.get(x + ':' + y) || []) { if (linked.has(k2)) continue; const d = dist(n.p, nodes.get(k2).p); if (d <= 8 && (!best || d < best.d)) best = { k2, d }; }
     if (best) { n.adj.push([best.k2, best.d + 2]); nodes.get(best.k2).adj.push([k, best.d + 2]); }
   }
-  const near = (p, maxD) => {
+  const near = (p, maxD, ownOnly = false) => {
     let best = null; const cx = Math.floor(p[0] / C), cy = Math.floor(p[1] / C);
-    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const k of cells.get(x + ':' + y) || []) { const d = dist(p, nodes.get(k).p); if (d <= maxD && (!best || d < best.d)) best = { k, d }; }
+    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const k of cells.get(x + ':' + y) || []) { if (ownOnly && !nodes.get(k).own) continue; const d = dist(p, nodes.get(k).p); if (d <= maxD && (!best || d < best.d)) best = { k, d }; }
     return best;
   };
   return { nodes, near };
 }
 
 /** Plus court chemin sur les voies, pénalisé hors du couloir du tracé d'origine. */
-function route(g, from, to, corridor, limit) {
-  const s = g.near(from, 200), t = g.near(to, 200);
-  if (!s || !t) return null;
-  const best = new Map([[s.k, 0]]), prev = new Map(), heap = [[0, s.k]];
+function route(g, from, to, corridor, limit, wide = false) {
+  // départ et arrivée sur la voie propre de la ligne si elle est proche (quais voisins
+  // d'une autre ligne dans un pôle : on ne part pas de la mauvaise voie)
+  // départ et arrivée : sommet le plus proche sur la voie propre (≤ 60 m), sinon sur n'importe quelle voie
+  const pick = (p) => { const one = g.near(p, 60, true) || g.near(p, 200); return one ? [one] : []; };
+  const S = pick(from), T = pick(to);
+  if (!S.length || !T.length) return null;
+  const tgt = new Map(T.map((x) => [x.k, x.d * 1.5]));
+  const best = new Map(), prev = new Map(), heap = [];
   const push = (x) => { heap.push(x); let i = heap.length - 1; while (i > 0) { const p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
   const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } } return top; };
+  for (const x of S) { const c = x.d * 1.5; if (c < (best.get(x.k) ?? Infinity)) { best.set(x.k, c); push([c, x.k]); } }
+  let end = null, endCost = Infinity;
   while (heap.length) {
     const [d, k] = pop();
-    if (k === t.k) break;
+    if (d >= endCost) break;
     if (d > (best.get(k) ?? Infinity) || d > limit) continue;
+    if (tgt.has(k) && d + tgt.get(k) < endCost) { endCost = d + tgt.get(k); end = k; }
     const n = g.nodes.get(k);
     for (const [k2, w] of n.adj) {
       const p2 = g.nodes.get(k2).p;
       const off = corridor([(n.p[0] + p2[0]) / 2, (n.p[1] + p2[1]) / 2], 3);
-      const nd = d + w * (off > 120 ? 6 : off > 60 ? 2 : 1);
+      // couloir élargi pour un RER dont la voie propre est connue : le tracé d'origine peut
+      // suivre la ligne voisine, à 50-100 m (A et D entre Gare de Lyon et Châtelet)
+      const nd = d + w * (wide ? (off > 250 ? 6 : off > 150 ? 2 : 1) : off > 120 ? 6 : off > 60 ? 2 : 1);
       if (nd < (best.get(k2) ?? Infinity)) { best.set(k2, nd); prev.set(k2, k); push([nd, k2]); }
     }
   }
-  if (!best.has(t.k)) return null;
-  const pts = [];
-  for (let k = t.k; ; k = prev.get(k)) { pts.push(g.nodes.get(k).p); if (k === s.k) break; }
-  return pts.reverse();
+  if (end == null) return null;
+  let pts = [];
+  for (let k = end; k != null; k = prev.get(k)) pts.push(g.nodes.get(k).p);
+  pts.reverse();
+  // boucle aux extrémités : l'itinéraire part sur la voie de l'autre sens, s'éloigne jusqu'à
+  // un aiguillage puis repasse devant la gare (RER A à Gare de Lyon) : on part du dernier
+  // passage devant la gare, et on s'arrête au premier passage devant l'arrivée
+  const trimStart = (P, ref) => {
+    let run = 0, cut = 0, best = Infinity, away = 0;
+    const d0 = dist(P[0], ref);
+    for (let i = 1; i < P.length && run < 600; i++) {
+      run += dist(P[i - 1], P[i]);
+      const d = dist(P[i], ref);
+      away = Math.max(away, d);
+      // repassage devant la gare (voie de l'autre sens, à 20-60 m de la première) après
+      // s'en être vraiment éloigné : c'est une boucle, pas la voie qui s'approche du quai
+      if (away >= d + 80 && d <= d0 + 70 && d < best) { best = d; cut = i; }
+    }
+    return cut ? P.slice(cut) : P;
+  };
+  if (wide) { // RER à voies propres connues seulement (le reste du réseau ne change pas)
+    pts = trimStart(pts, from);
+    pts = trimStart([...pts].reverse(), to).reverse();
+  }
+  return pts;
 }
 
 function overpass(file, query, what) {
@@ -872,7 +912,32 @@ function recalibrate(data, ways) {
     return metro.get(line);
   };
   const railCtx = { idx: allIdx, dir: allDir, g: railGraph };
-  const ctx = (line) => (net.lines[line].mode === 'metro' ? metroFor(line) : railCtx);
+  // RER : voies nommées pour la ligne dans OSM (« RER A », « RER B - Ligne de Sceaux »…).
+  // Dans les pôles, les voies de plusieurs lignes sont côte à côte, à 15-40 m (A, B et D
+  // à Châtelet, A et D entre Châtelet et Gare de Lyon) : à moins de 40 m de sa propre
+  // voie, une ligne doit rouler dessus, pas sur celle de la voisine.
+  const rerOf = (w) => { const set = new Set(); for (const m of String(w.tags.name || '').matchAll(/\bRER\s*([A-E])\d?\b|ligne ([A-E]) du RER/gi)) set.add((m[1] || m[2]).toUpperCase()); return set; };
+  const rer = new Map();
+  const rerFor = (line) => {
+    if (!rer.has(line)) {
+      const X = String(net.lines[line].name).toUpperCase();
+      const own = main.filter((w) => w.tags.railway !== 'subway' && !w.tags.service && rerOf(w).has(X));
+      if (own.length < 3) rer.set(line, railCtx);
+      else {
+        const NEAR = 40;
+        const ownIdx = segIndex(own.map(geom)), ownDir = segIndexDir(own.map(geom));
+        const idx = (p, r) => { const o = ownIdx(p, r); return o < NEAR ? o : allIdx(p, r); };
+        const dir = (p, brg) => (ownIdx(p, 1) < NEAR ? ownDir(p, brg) : allDir(p, brg));
+        const g = graph(ways.filter((w) => !/^(yard|siding)$/.test(w.tags.service || '')).map((w) => {
+          const set = rerOf(w), mine = set.has(X);
+          return { ...gw(w), own: mine && !w.tags.service, wt: mine ? 0.7 : set.size ? 4 : 1 };
+        }));
+        rer.set(line, { idx, dir, g, strict: true });
+      }
+    }
+    return rer.get(line);
+  };
+  const ctx = (line) => { const m = net.lines[line].mode; return m === 'metro' ? metroFor(line) : m === 'rer' ? rerFor(line) : railCtx; };
   const inZone = (p) => p[1] > 48.12 && p[1] < 49.23 && p[0] > 1.42 && p[0] < 3.58;
 
   const fixedPairs = new Map(); // ligne|a|b (non orienté) -> points corrigés (a → b)
@@ -892,13 +957,18 @@ function recalibrate(data, ways) {
         if (!leg || leg.length < 2 || !leg.every(inZone)) { fixedPairs.set(pair, null); continue; }
         const { idx, g } = ctx(p.line);
         const samples = resample(leg, 20);
-        const devs = samples.map((q) => idx(q)).sort((x, y) => x - y);
+        const raw = samples.map((q) => idx(q));
+        const devs = [...raw].sort((x, y) => x - y);
         const p90 = devs[Math.floor(devs.length * 0.9)];
+        // RER : une portion d'au moins 100 m sur la voie d'une autre ligne (sa propre voie
+        // étant à côté) suffit à recalculer l'itinéraire, même si le reste est juste
+        let run = 0, worst = 0;
+        if (ctx(p.line).strict) for (const d of raw) { run = d > 12 ? run + 20 : 0; worst = Math.max(worst, run); }
         report.checked++;
-        if (p90 <= 15) { report.ok++; fixedPairs.set(pair, { a, pts: leg, ok: true }); continue; }
+        if (p90 <= 15 && worst < 100) { report.ok++; fixedPairs.set(pair, { a, pts: leg, ok: true }); continue; }
         const corridor = segIndex([leg]);
         let len = 0; for (let i = 1; i < leg.length; i++) len += dist(leg[i - 1], leg[i]);
-        let r = route(g, leg[0], leg[leg.length - 1], corridor, len * 3 + 2000);
+        let r = route(g, leg[0], leg[leg.length - 1], corridor, len * 3 + 2000, !!ctx(p.line).strict);
         // voies de la ligne mal renseignées dans OSM : tout le réseau de métro
         const fb = ctx(p.line).fallback;
         if (!r && fb) r = route(fb.g, leg[0], leg[leg.length - 1], corridor, len * 3 + 2000);

@@ -391,6 +391,15 @@ comme sur pont :
 - tronçon à moins de 15 m des voies réelles (90 % du tracé) : conservé ;
 - sinon, itinéraire recalculé sur les voies réelles (pour le métro, uniquement celles de
   la ligne), sans sortir du couloir du tracé d'origine ;
+- RER : là où OSM nomme les voies d'une ligne (« RER A », « RER B - Ligne de Sceaux »…),
+  la ligne doit rouler sur les siennes dès qu'elles sont à moins de 40 m. Dans les pôles,
+  les voies de plusieurs lignes sont côte à côte : le RER A empruntait la voie du D à
+  Châtelet - Les Halles et le tunnel du D jusqu'à Gare de Lyon (A, B et D se
+  confondaient dans la gare, alors que les voies du A sont à 20-25 m). Une portion de
+  100 m sur la voie d'une autre ligne suffit à recalculer l'itinéraire, qui préfère les
+  voies propres de la ligne et évite celles nommées pour une autre. Résultat : 10,6 km de
+  tracés RER sur la voie d'une autre ligne avant, 1,9 km après (restes : voies voisines
+  à moins de 40 m mais mal nommées dans OSM) ;
 - **un seul tracé par tronçon**, pour les deux sens et pour la ligne dessinée : le plus
   proche des voies réelles. Le train roule donc exactement sur le trait. Avant, le trait
   venait du référentiel officiel et le train de son propre tracé : dans les faisceaux de
