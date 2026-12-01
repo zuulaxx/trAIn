@@ -1274,7 +1274,7 @@ async function start() {
 
 // aide au débogage depuis la console
 window.trAIn = {
-  map, get gl() { return gl; }, showGlStation: (u) => showGlStation(u),
+  map, get gl() { return gl; }, get live() { return live; }, get net() { return net; }, showGlStation: (u) => showGlStation(u),
   pickGl: (cat = 'inoui') => {
     const x = gl?.positions(nowSec()).find((y) => y.tr.cat === cat && y.s.kind === 'moving' && y.units > 1) || gl?.positions(nowSec()).find((y) => y.tr.cat === cat && y.s.kind === 'moving');
     if (x) showGlTrain(x.tr.id);

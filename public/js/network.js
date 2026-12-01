@@ -64,6 +64,31 @@ export class Path {
   }
 }
 
+/**
+ * Voie d'une rame : tronçon en cours prolongé par le tronçon précédent et le suivant.
+ * Une rame (surtout agrandie en vue rapprochée) dépasse souvent du tronçon où se trouve
+ * sa tête : ses voitures doivent suivre la voie réelle, pas une ligne droite.
+ * @param {Path[]} seq  tronçons successifs de la course
+ * @param {Path} cur    tronçon en cours (élément de seq)
+ * @returns {{ path: Path, off: number } | null}  off : début du tronçon en cours sur `path`
+ */
+export function trackAround(seq, cur, cache) {
+  const i = seq.indexOf(cur);
+  if (i < 0) return null;
+  if (cache?.has(cur)) return cache.get(cur);
+  const prev = seq[i - 1] || null, next = seq[i + 1] || null;
+  const pts = [];
+  const push = (arr) => { for (const q of arr) { const l = pts[pts.length - 1]; if (!l || l[0] !== q[0] || l[1] !== q[1]) pts.push(q); } };
+  if (prev) push(prev.pts);
+  const startIdx = Math.max(0, pts.length - 1);
+  push(cur.pts);
+  if (next) push(next.pts);
+  const path = new Path(pts);
+  const res = { path, off: prev ? path.cum[startIdx] : 0 };
+  cache?.set(cur, res);
+  return res;
+}
+
 // Noms utilisés sur les plans officiels IDFM quand ils diffèrent du GTFS (recherche)
 const ALIASES = {
   'Gare Montparnasse': ['Montparnasse Bienvenüe', 'Montparnasse'],

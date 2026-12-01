@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node server/server.mjs",
-    "build:data": "node --max-old-space-size=6000 scripts/build-network.mjs",
+    "build:data": "node --max-old-space-size=6000 scripts/build-network.mjs && node scripts/fix-osm.mjs",
     "build:france": "node --max-old-space-size=4000 scripts/build-france.mjs",
     "test": "node --test test/*.test.mjs",
     "cf:dev": "wrangler dev --test-scheduled",

@@ -7,7 +7,7 @@
  * arrêts, le train accélère, roule à vitesse de croisière puis freine ; un TGV
  * roule plus vite sur ligne à grande vitesse que sur ligne classique.
  */
-import { Path, decodePolyline, normalize } from './network.js';
+import { Path, decodePolyline, normalize, trackAround } from './network.js';
 
 export const CATS = {
   inoui: { label: 'TGV INOUI', short: 'TGV', color: '#9B2743', text: '#ffffff' },
@@ -306,6 +306,7 @@ export class Mainline {
   state(tr, now) {
     const s = this.rawState(tr, now);
     if (!s) return null;
+    if (s.path) { tr._tracks ||= new Map(); s.track = trackAround(tr.legs.filter(Boolean), s.path, tr._tracks); }
     let pos;
     if (s.path) pos = s.path.at(s.f * s.path.length);
     else { const p = this.stationPt(s.st); pos = { lon: p[0], lat: p[1], bearing: 0 }; }

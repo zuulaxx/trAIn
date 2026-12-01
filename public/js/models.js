@@ -16,7 +16,8 @@
  * d'instance, ce qui permet d'afficher des centaines de rames sans ralentir.
  */
 import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
-import { trackOffset, drivingSide } from './tracks.js';
+import { trackOffset, drivingSide, clampHead } from './tracks.js';
+export { clampHead };
 
 /* global maplibregl */
 
@@ -434,8 +435,9 @@ export class TrainLayer {
       const cnt = (counts[line.mode] ||= { cab: 0, mid: 0, head: 0, tail: 0 });
       const carLen = spec.len * ul, gap = spec.gap * ul;
       const total = spec.cars * carLen + (spec.cars - 1) * gap;
-      const path = s.path || null; // en marche ou à quai : la rame suit la voie de sa ligne
-      const dCenter = path ? s.f * path.length : 0;
+      // en marche ou à quai : la rame suit la voie de sa ligne, tronçons voisins compris
+      const path = s.track?.path || s.path || null;
+      const dCenter = s.path ? (s.track?.off || 0) + s.f * s.path.length : 0;
       const along = (d) => {
         if (path && d >= 0 && d <= path.length) { const r = path.at(d); return [r.lon, r.lat]; }
         let base, brg, extra;
@@ -448,7 +450,8 @@ export class TrainLayer {
       };
       color.set(line.color);
       if (selected) color.lerp(new THREE.Color('#ffffff'), 0.25);
-      const head = dCenter + total / 2;
+      // au terminus, la voie s'arrête : la rame reste entièrement à quai (pas au-delà du heurtoir)
+      const head = clampHead(path, dCenter + total / 2, total);
       const sideOff = drivingSide(line, s.lon, s.lat) * trackOffset(zoom, s.lat, line.mode);
       for (let k = 0; k < spec.cars; k++) {
         const fd = head - k * (carLen + gap), bd = fd - carLen;
@@ -516,12 +519,13 @@ export function footprint(s, line, zoom) {
   const { w: uw, l: ul } = exaggeration(zoom);
   const total = (spec.cars * spec.len + (spec.cars - 1) * spec.gap) * ul;
   const w = spec.halfW * uw * 1.3;
-  const path = s.path || null;
+  const path = s.track?.path || s.path || null;
   let F, B;
   if (path) {
-    const d = s.f * path.length;
+    const d = (s.track?.off || 0) + s.f * s.path.length;
     const at = (x) => { const c = Math.max(0, Math.min(path.length, x)); const r = path.at(c); return offset([r.lon, r.lat], r.bearing, x - c); };
-    F = at(d + total / 2); B = at(d - total / 2);
+    const h = clampHead(path, d + total / 2, total);
+    F = at(h); B = at(h - total);
   } else {
     F = offset([s.lon, s.lat], s.bearing || 0, total / 2); B = offset([s.lon, s.lat], s.bearing || 0, -total / 2);
   }

@@ -8,7 +8,7 @@
  * l'heure d'arrivée : le train ralentit puis s'arrête sur la carte. Il ne recule
  * jamais.
  */
-import { Path, normalize } from './network.js';
+import { Path, normalize, trackAround } from './network.js';
 
 const ease = (f) => f - Math.sin(2 * Math.PI * f) / (2 * Math.PI);
 export const STATUS = { ON_TIME: 0, DELAYED: 1, CANCELLED: 2, NO_REPORT: 3, ARRIVED: 4 };
@@ -501,6 +501,7 @@ export class LiveState {
     const departing = new Set(list.filter((x) => x.s.kind === 'station' && (x.s.origin || (x.s.idx === 0 && !x.j.pre))).map((x) => x.j.line + '|' + x.s.st));
     list = list.filter((x) => !x.s.terminus || !departing.has(x.j.line + '|' + x.s.st));
     this.separate(list, now, opts.len);
+    for (const x of list) x.s.track = this.track(x.j, x.s.path);
     this._pos = { key, now, list, byId: new Map(list.map((x) => [x.j.id, x.s])) };
     return list;
   }
@@ -565,6 +566,19 @@ export class LiveState {
   nextTime(j, s) {
     const c = j.route[s.kind === 'station' && !s.origin ? s.idx ?? 0 : s.next ?? 0];
     return c ? c.A : Infinity;
+  }
+
+  /** Voie complète autour du tronçon `path` (précédent + en cours + suivant), pour les voitures. */
+  track(j, path) {
+    if (!path) return null;
+    const seq = [];
+    if (j.pre) {
+      if (j.pre.i > 0) seq.push(this.incoming(j, -1)?.path);
+      seq.push(this.prePath(j));
+    }
+    for (const leg of j.legs) seq.push(this.legPath(j, leg));
+    j._tracks ||= new Map();
+    return trackAround(seq.filter(Boolean), path, j._tracks);
   }
 
   /** Trajet qui arrive à la gare d'indice k de la course (tronçon précédent). */

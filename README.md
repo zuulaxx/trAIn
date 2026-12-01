@@ -261,6 +261,29 @@ tracé principal de la ligne 6 repartait d'Étoile vers Nation puis remontait pa
   comprises ;
 - chaque gare est contrôlée : toutes sont à moins de 150 m du tracé officiel de leurs lignes.
 
+**Recalage sur les voies réelles (OpenStreetMap)** : le référentiel IDFM lui-même est
+schématique à quelques endroits, surtout en souterrain. Exemples : ligne 14 au sud
+(jusqu'à 120 m d'écart), ligne 13 entre Saint-Denis Porte de Paris et Carrefour Pleyel
+(le tunnel réel passe à plus de 300 m de la ligne droite publiée), ligne 1 à l'Étoile,
+lignes 5 et 7 à Gare de l'Est. `scripts/fix-osm.mjs` (lancé par `npm run build:data`)
+compare chaque tronçon aux voies d'OpenStreetMap, cartographiées voie par voie, en tunnel
+comme sur pont :
+- tronçon à moins de 15 m des voies réelles (90 % du tracé) : conservé ;
+- sinon, itinéraire recalculé sur les voies réelles (pour le métro, uniquement celles de
+  la ligne), sans sortir du couloir du tracé d'origine ;
+- la ligne dessinée est corrigée au même endroit.
+
+Résultat : 37 tronçons recalés sur 995 contrôlés. La part du tracé suivi par les trains à
+plus de 15 m d'une voie réelle passe de 0,6 % à 0,1 %, et de 1,2 % à 0,7 % pour la ligne
+dessinée. Si OpenStreetMap est injoignable, la mise à jour automatique est annulée
+plutôt que de publier des tracés non recalés.
+
+**Rames 3D** : une rame (agrandie en vue rapprochée, jusqu'à ≈ 300 m) dépasse souvent du
+tronçon où se trouve sa tête. Ses voitures suivent la voie du tronçon précédent et du
+suivant, dans les courbes comme en gare, et restent à quai au terminus au lieu de
+dépasser le heurtoir. En vue rapprochée, les rames dont une voiture s'écartait de plus de
+50 m de la voie sont passées de 58 sur 559 à 2 sur 580.
+
 Contrôles effectués (décembre 2026) :
 - **Positions des trains** comparées au tracé officiel sur 5 minutes de circulation réelle :
   écart médian 2 m, 99 % à moins de 36 m. Les cas restants sont dans de très grandes gares
@@ -308,11 +331,12 @@ data/              horaires grandes lignes (lus par le serveur)
 server/server.mjs  serveur temps réel Node (local ou Render)
 worker/index.mjs   Cloudflare Worker : site + relais avec cache + maintien en éveil
 render.yaml        configuration du serveur gratuit sur Render
-scripts/           génération des données du réseau (GTFS IDFM, GTFS SNCF, RFN)
+scripts/           génération des données du réseau (GTFS IDFM, GTFS SNCF, RFN, recalage OSM)
 test/              tests (npm test)
 ```
 
 ## Licences
 
 Code sous licence MIT. Données © Île-de-France Mobilités (Licence Mobilités / ODbL),
-© SNCF Voyageurs et SNCF Réseau (open data, Licence Ouverte / ODbL), fond de carte © OpenStreetMap, OpenFreeMap, OpenMapTiles.
+© SNCF Voyageurs et SNCF Réseau (open data, Licence Ouverte / ODbL), tracés recalés sur
+les voies © contributeurs OpenStreetMap (ODbL), fond de carte © OpenStreetMap, OpenFreeMap, OpenMapTiles.
