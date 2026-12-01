@@ -1,8 +1,16 @@
 #!/usr/bin/env node
 /**
- * Serveur Node.js (développement local ou VPS / Docker).
+ * Serveur Node.js : développement local, ou serveur temps réel hébergé
+ * gratuitement (Render…) derrière le Worker Cloudflare.
  *
  *   PRIM_API_KEY=xxxx npm start        → http://localhost:8787
+ *
+ * Variables d'environnement :
+ *   PRIM_API_KEY   clé API PRIM (obligatoire)
+ *   ACCESS_TOKEN   si défini, /api/live et /api/status exigent l'en-tête
+ *                  « x-access-token » (envoyé par le Worker Cloudflare) : personne
+ *                  d'autre ne peut consommer le quota IDFM
+ *   PORT, IDLE_MINUTES, DEMO_FILE
  *
  * - sert le site statique (dossier public/)
  * - interroge PRIM selon un calendrier qui respecte le quota de 1000 appels/jour
@@ -24,6 +32,9 @@ const API_KEY = process.env.PRIM_API_KEY;
 const IDLE_MS = Number(process.env.IDLE_MINUTES || 5) * 60_000;
 // Fichier de démonstration (pour développer sans consommer le quota)
 const DEMO_FILE = process.env.DEMO_FILE;
+const ACCESS_TOKEN = process.env.ACCESS_TOKEN || '';
+// Au-delà de cet âge, une demande attend une mise à jour avant de répondre
+const STALE_MS = 150_000;
 
 if (!API_KEY && !DEMO_FILE) {
   console.error('⚠  Variable PRIM_API_KEY manquante : le temps réel ne fonctionnera pas.');
@@ -78,10 +89,23 @@ function send(res, req, status, body, type, extra = {}) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
+  if (url.pathname === '/api/health') {
+    // Réveil / maintien en éveil (ne déclenche aucun appel à IDFM)
+    res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
+    return res.end('ok');
+  }
+  if ((url.pathname === '/api/live' || url.pathname === '/api/status') && ACCESS_TOKEN && req.headers['x-access-token'] !== ACCESS_TOKEN) {
+    res.writeHead(403, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({ error: 'Accès refusé' }));
+  }
   if (url.pathname === '/api/live') {
     lastClient = Date.now();
-    if (!live) await refresh(true);
-    if (!live) return send(res, req, 503, JSON.stringify({ error: lastError || 'Données indisponibles' }), 'application/json');
+    // Premier visiteur après une période calme : on récupère des données fraîches
+    // avant de répondre (8 s maximum), plutôt que de servir des horaires périmés.
+    if (!live || Date.now() - live.t * 1000 > STALE_MS) {
+      await Promise.race([refresh(true), new Promise((r) => setTimeout(r, 8000))]);
+    }
+    if (!live) return send(res, req, 503, JSON.stringify({ loading: !lastError, error: lastError || 'Chargement des données temps réel en cours…' }), 'application/json');
     const headers = { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-server-time': String(Date.now()) };
     if (/\bgzip\b/.test(req.headers['accept-encoding'] || '')) { res.writeHead(200, { ...headers, 'content-encoding': 'gzip' }); return res.end(live.gz); }
     res.writeHead(200, headers); return res.end(live.json);

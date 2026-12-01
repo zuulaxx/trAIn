@@ -2,19 +2,19 @@ name = "train"
 main = "worker/index.mjs"
 compatibility_date = "2025-06-01"
 
-# Le flux IDFM pèse ~57 Mo : son traitement demande ~0,5 s de CPU,
-# ce qui nécessite l'offre Workers Paid (limite de 10 ms en offre gratuite).
-[limits]
-cpu_ms = 30000
+# Fonctionne avec l'offre gratuite de Cloudflare : le traitement lourd du flux
+# IDFM est fait par le serveur temps réel (voir render.yaml et le README).
 
 [assets]
 directory = "./public"
 binding = "ASSETS"
 
+# Maintien en éveil du serveur temps réel gratuit (toutes les 10 minutes)
 [triggers]
-crons = ["* * * * *"]
+crons = ["*/10 * * * *"]
 
-# Stockage des données temps réel. Sans « id », wrangler crée automatiquement
-# l'espace KV au premier déploiement et le réutilise ensuite.
-[[kv_namespaces]]
-binding = "LIVE"
+[vars]
+# Adresse du serveur temps réel (à remplacer par celle donnée par Render)
+SERVER_URL = "https://train-idf.onrender.com"
+# Le secret ACCESS_TOKEN s'ajoute dans le tableau de bord Cloudflare
+# (Worker → Settings → Variables and Secrets), avec la même valeur que sur Render.

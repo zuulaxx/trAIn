@@ -1,0 +1,19 @@
+# Serveur temps réel gratuit sur Render (https://render.com) :
+# Dashboard → New → Blueprint → choisir ce dépôt.
+services:
+  - type: web
+    name: train-idf
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PRIM_API_KEY
+        sync: false # à saisir dans le tableau de bord Render (secret)
+      - key: ACCESS_TOKEN
+        generateValue: true # jeton généré par Render, à recopier dans Cloudflare
+      - key: IDLE_MINUTES
+        value: "5"

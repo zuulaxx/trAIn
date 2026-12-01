@@ -79,36 +79,48 @@ PRIM_API_KEY=votre_cle npm start
 Ouvrez ensuite http://localhost:8787. En local, le serveur n'interroge PRIM que si
 quelqu'un a ouvert le site dans les 5 dernières minutes.
 
-## Mettre en ligne sur Cloudflare (depuis GitHub)
+## Mettre en ligne gratuitement : Cloudflare + Render
 
-Le site est un **Cloudflare Worker**. Il sert les pages, appelle PRIM chaque minute
-(Cron) et stocke le résultat dans **KV**, partagé par tous les visiteurs. La clé API
-reste secrète côté serveur.
+Le site utilise deux services gratuits :
 
-> Le traitement du flux IDFM demande ≈ 0,5 s de calcul à chaque appel. Il faut donc
-> l'offre **Workers Paid** (5 $/mois) : l'offre gratuite est limitée à 10 ms par exécution.
+```
+Visiteurs ──► Cloudflare Worker (gratuit)  ──►  Serveur temps réel sur Render (gratuit)  ──►  API PRIM IDFM
+              pages du site + cache 10 s         clé PRIM secrète, flux de 57 Mo trié
+```
 
-1. L'espace de stockage KV (`LIVE`) est **créé automatiquement** au premier déploiement :
-   il n'y a rien à faire. Le nom du Worker (`name` dans `wrangler.toml`, actuellement `train`)
-   doit correspondre à celui du Worker sur Cloudflare.
+- **Render** fait le travail lourd : il interroge IDFM et trie le flux de 57 Mo. L'offre gratuite
+  de Cloudflare ne le permet pas (10 ms de calcul maximum).
+- **Cloudflare** sert le site et relaie les données avec un cache de 10 s : tous les visiteurs
+  partagent la même réponse.
+- Toutes les 10 minutes, entre 5h et 2h, Cloudflare appelle le serveur pour qu'il ne se mette
+  pas en veille. Ce maintien en éveil ne consomme aucun appel IDFM.
+- Le serveur n'interroge IDFM que lorsque quelqu'un regarde le site, ce qui économise le quota.
+- Un jeton partagé (`ACCESS_TOKEN`) empêche d'appeler le serveur sans passer par le site.
 
-2. Enregistrez la clé PRIM comme secret :
+### 1. Serveur temps réel sur Render
 
-   ```bash
-   npx wrangler secret put PRIM_API_KEY
-   ```
+1. Créez un compte sur https://render.com (gratuit, connexion avec GitHub).
+2. *New → Blueprint* → choisissez ce dépôt. Render lit `render.yaml` et prépare le service
+   `train-idf` (offre gratuite).
+3. Render demande la valeur de **`PRIM_API_KEY`** : collez votre clé PRIM.
+4. Validez. Une fois le service démarré, notez son adresse, par exemple
+   `https://train-idf.onrender.com`.
+5. Dans le service : *Environment* → copiez la valeur de **`ACCESS_TOKEN`**, générée
+   automatiquement.
 
-3. Déployez :
+### 2. Site sur Cloudflare (offre gratuite)
 
-   ```bash
-   npm run cf:deploy
-   ```
+1. Si l'adresse Render n'est pas `https://train-idf.onrender.com`, modifiez `SERVER_URL` dans
+   `wrangler.toml`. Vous pouvez aussi définir `SERVER_URL` dans le Worker sur Cloudflare.
+2. Worker `train` → *Settings → Variables and Secrets → Add* : type **Secret**, nom
+   **`ACCESS_TOKEN`**, avec la même valeur que sur Render.
+3. Relancez le déploiement (*Deployments → Retry deployment*) ou faites un `git push`.
+4. Ouvrez `https://train.<votre-compte>.workers.dev`. Le premier chargement peut prendre une
+   trentaine de secondes, le temps que le serveur récupère les premières données.
 
-   Vous pouvez aussi connecter le dépôt GitHub dans le tableau de bord Cloudflare
-   (*Workers & Pages → Créer → Importer un dépôt*) : chaque `git push` redéploie alors le site.
-
-4. Les données temps réel apparaissent après la première exécution du Cron, en moins
-   d'une minute. Pour vérifier l'état : `https://<votre-worker>/api/status`.
+Vérification : `https://train.<votre-compte>.workers.dev/api/status` affiche l'heure du dernier
+appel IDFM (`lastFetch`). Une erreur 403 signifie que les deux `ACCESS_TOKEN` diffèrent. Une
+erreur 401 dans `lastError` signifie que la clé PRIM est incorrecte.
 
 ## Fiabilité des tracés
 
@@ -153,8 +165,9 @@ public/            site (HTML/CSS/JS, sans étape de build)
   js/models.js     maquettes 3D des rames
   js/main.js       carte MapLibre et interface
 src/core/siri.mjs  lecture en flux et compactage du flux PRIM (Node et Workers)
-server/server.mjs  serveur Node (local, VPS, Docker…)
-worker/index.mjs   Cloudflare Worker (Cron + KV)
+server/server.mjs  serveur temps réel Node (local ou Render)
+worker/index.mjs   Cloudflare Worker : site + relais avec cache + maintien en éveil
+render.yaml        configuration du serveur gratuit sur Render
 scripts/           génération des données du réseau (GTFS)
 test/              tests (npm test)
 ```
