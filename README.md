@@ -246,6 +246,20 @@ En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur rée
 - **profondeur exagérée sous le sol** (×3 au plus) : deux lignes à 7 m l'une de l'autre
   restent bien séparées, sans que les tunnels se voient trop loin de leur rue quand la
   carte est inclinée ;
+- **rampes réalistes** (4 % au plus) : une voie ne descend qu'une fois entrée dans son
+  tunnel, un viaduc garde sa hauteur jusqu'au bout et la rampe se fait sur le remblai
+  d'accès ; une voie basse (moins de 4,5 m) repose sur un remblai, plus haut sur des
+  piliers. Un tunnel qui débouche directement sur un viaduc (ligne 6 à Passy et à
+  Pasteur, à flanc de colline) remonte dans le tunnel : le viaduc de Bir-Hakeim reste à sa
+  hauteur sur toute la traversée de la Seine. OSM « level < 0 » sans étiquette « tunnel »
+  compte comme souterrain (EOLE à La Défense) ;
+- **contrôle de toutes les lignes** (`npm run audit:3d`, après `npm run build:data`) :
+  chaque tracé (point tous les 10 m) est comparé aux voies OSM (portion en l'air sans
+  pont, souterraine sans tunnel, viaduc ou tunnel ignorés) et chaque station à sa
+  hauteur attendue (stations aériennes du métro). Résultat : 99,7 % des 3 283 km
+  conformes et les 923 stations à la bonne hauteur ; les écarts restants sont des
+  rampes de remblai un peu plus longues que prévu et quelques bifurcations où deux voies
+  parallèles se croisent par un saut-de-mouton ;
 - l'étiquette et la zone de clic d'une rame souterraine suivent la rame dessinée, même
   carte inclinée ;
 - **raccords en gare** : les tronçons se rejoignent sur la voie réelle, au milieu du quai

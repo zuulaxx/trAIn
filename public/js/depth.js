@@ -76,6 +76,7 @@ const DECK = 1.8;   // demi-largeur du tablier (× demi-écart des voies)
 const THICK = 1.4;  // épaisseur du tablier (m)
 const PIER = 0.42;  // demi-côté des piliers (× demi-écart des voies)
 const PIER_EVERY = 28; // m entre deux piliers
+const EMBANK = 4.5;   // m : plus bas, la voie repose sur un remblai (murs jusqu'au sol), pas sur des piliers
 
 export class TrackDepth {
   /**
@@ -218,8 +219,10 @@ export class TrackDepth {
         if (za <= UP) A = X; else B = X;
       }
       const v = (E, x, drop, sh) => vpush(E.p, E.n, E.t, [x, 0, 1], E.z, drop, sh);
-      for (const x of [-DECK, DECK]) vquad(v(A, x, 0, 0.92), v(B, x, 0, 0.92), v(B, x, THICK, 0.92), v(A, x, THICK, 0.92));
-      vquad(v(A, -DECK, THICK, 0.7), v(B, -DECK, THICK, 0.7), v(B, DECK, THICK, 0.7), v(A, DECK, THICK, 0.7));
+      // bas de la rive : sous le tablier, ou jusqu'au sol là où la voie est basse (remblai)
+      const low = (E) => (E.z < EMBANK ? E.z : THICK);
+      for (const x of [-DECK, DECK]) vquad(v(A, x, 0, 0.92), v(B, x, 0, 0.92), v(B, x, low(B), 0.92), v(A, x, low(A), 0.92));
+      vquad(v(A, -DECK, low(A), 0.7), v(B, -DECK, low(B), 0.7), v(B, DECK, low(B), 0.7), v(A, DECK, low(A), 0.7));
     }
     // piliers, espacés le long de la portion (m), là où le tablier passe assez haut
     let s0 = 0, next = PIER_EVERY / 2;
@@ -228,7 +231,7 @@ export class TrackDepth {
       const t = norm([L[i + 1][0] - L[i][0], L[i + 1][1] - L[i][1]]), nn = [t[1], -t[0]];
       for (; next <= s0 + len; next += PIER_EVERY) {
         const f = len ? (next - s0) / len : 0, z = Z[i] + (Z[i + 1] - Z[i]) * f;
-        if (z < THICK + 2) continue;
+        if (z < EMBANK) continue; // remblai : pas de piliers
         const c = [L[i][0] + (L[i + 1][0] - L[i][0]) * f, L[i][1] + (L[i + 1][1] - L[i][1]) * f];
         const v = (x, y, top, sh) => vpush(c, nn, t, [x, y, top], z, THICK, sh);
         const corners = [[-PIER, -PIER], [PIER, -PIER], [PIER, PIER], [-PIER, PIER]];

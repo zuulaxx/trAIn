@@ -705,7 +705,8 @@ const PER_LEVEL = 7; // m entre deux niveaux souterrains
 function wayElevation(t, len) {
   const num = (v) => { const n = parseFloat(String(v ?? '').split(';')[0]); return Number.isFinite(n) ? n : null; };
   const layer = num(t.layer), level = num(t.level);
-  const tunnel = (t.tunnel && t.tunnel !== 'no') || t.location === 'underground';
+  // niveau < 0 sans étiquette « tunnel » : voie souterraine aussi (EOLE à La Défense, RER C…)
+  const tunnel = (t.tunnel && t.tunnel !== 'no') || t.location === 'underground' || (level ?? 0) < 0;
   if (tunnel || (layer ?? 0) < 0) {
     if (tunnel && len < 50 && (layer ?? -1) >= -1) return 0; // simple passage sous une route
     const lv = Math.min(layer ?? -1, level != null && level < 0 ? level : 0, -1);
@@ -719,15 +720,19 @@ function wayElevation(t, len) {
 const MAX_GRADE = 0.04; // pente maximale d'une voie de métro (4 %)
 /**
  * Pente limitée : un changement de niveau devient une rampe d'au plus 4 % (points tous les
- * 10 m), centrée sur l'endroit du changement (moyenne d'une passe avant et d'une passe
- * arrière), puis légèrement arrondie.
+ * 10 m), placée du côté de la voie la plus basse (le plus haut des deux passes avant et
+ * arrière), puis légèrement arrondie. Ainsi une voie ne commence à descendre qu'une fois
+ * entrée dans son tunnel (pas de tranchée imaginaire avant l'entrée) et un viaduc garde
+ * sa hauteur sur toute sa longueur (la rampe est sur le remblai d'accès) ; un tunnel qui
+ * débouche directement sur un viaduc (ligne 6 à Passy, à flanc de colline) remonte dans
+ * le tunnel.
  */
 function gradeLimit(z, step = 10) {
   const d = MAX_GRADE * step, n = z.length;
   const f = z.slice(), b = z.slice();
   for (let i = 1; i < n; i++) f[i] = Math.max(f[i - 1] - d, Math.min(f[i - 1] + d, f[i]));
   for (let i = n - 2; i >= 0; i--) b[i] = Math.max(b[i + 1] - d, Math.min(b[i + 1] + d, b[i]));
-  const m = f.map((v, i) => (v + b[i]) / 2);
+  const m = f.map((v, i) => Math.max(v, b[i]));
   return m.map((_, i) => { const w = m.slice(Math.max(0, i - 2), i + 3); return w.reduce((a, v) => a + v, 0) / w.length; });
 }
 
@@ -870,7 +875,12 @@ function elevation(data, ways) {
     // altitude du quai : moyenne des tronçons à l'arrêt, sur la longueur du quai
     const F = Math.ceil(reach / 10);
     const around = list.flatMap(({ si, atEnd }) => { const z = prof[si].z, n = z.length; return Array.from({ length: Math.min(F + 1, n) }, (_, k) => z[atEnd ? n - 1 - k : k]); });
-    const target = around.length ? around.reduce((a, v) => a + v, 0) / around.length : zs.reduce((a, v) => a + v, 0) / zs.length;
+    let target = around.length ? around.reduce((a, v) => a + v, 0) / around.length : zs.reduce((a, v) => a + v, 0) / zs.length;
+    // station entre deux ouvrages très différents (Passy : tunnel à flanc de colline d'un
+    // côté, viaduc de Bir-Hakeim de l'autre) : le quai est au niveau du plus haut, la rampe
+    // se fait dans le tunnel (la moyenne faisait redescendre le viaduc en pleine Seine)
+    const all = around.length ? around : zs;
+    if (Math.max(...all) - Math.min(...all) > 7) target = Math.max(...all);
     if (!reach && Math.max(...zs) - Math.min(...zs) < 0.3) continue;
     list.forEach(({ si, atEnd }) => {
       const z = prof[si].z, n = z.length;

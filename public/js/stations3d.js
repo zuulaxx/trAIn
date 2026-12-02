@@ -152,7 +152,7 @@ export class StationLayer {
         prof.push({ L, n: [t[1], -t[0]], z: this.net.elevAt(line.id, q.p[0], q.p[1]) });
       }
       const zMid = prof[prof.length >> 1].z;
-      const kind = zMid <= -3 ? 'under' : zMid >= 3 ? 'viaduct' : 'surface';
+      const kind = zMid <= -1.5 ? 'under' : zMid >= 1.5 ? 'viaduct' : 'surface'; // dès 1,5 m : posée sur sa structure, jamais dans le vide
       const off = (RAIL_PX[line.mode] ?? RAIL_PX.rer) * pxR;
       const m0 = off + (d.halfW + d.gap) * uw, m1 = m0 + d.plat * uw, mw = m1 + 0.35 * uw;
       const fz = fit(stop.nb, sa, sb, { m0, m1, mw, vault: d.vault, h: d.h }, zMid, uw, vz);
