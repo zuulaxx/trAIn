@@ -1,7 +1,7 @@
 /**
  * Cloudflare Worker (offre gratuite) : sert le site et relaie le temps réel.
  *
- * Le traitement du flux IDFM (≈ 57 Mo) est fait par le serveur Node hébergé
+ * Le traitement du flux IDFM (≈ 10 Mo) est fait par le serveur Node hébergé
  * gratuitement (Render…), qui garde la clé PRIM. Le Worker :
  *  - sert les fichiers du dossier public/ ;
  *  - relaie /api/live (IDFM) et /api/gl (grandes lignes SNCF) : il garde la dernière version des données (en mémoire, et

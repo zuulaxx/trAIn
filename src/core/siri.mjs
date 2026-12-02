@@ -1,9 +1,9 @@
 /**
  * Récupération et compactage du flux temps réel IDFM (SIRI Estimated Timetable).
  *
- * Le flux global (/marketplace/estimated-timetable) contient TOUS les véhicules
- * d'Île-de-France (~15 000 courses, ~57 Mo). On le lit en flux (streaming) et on
- * ne garde que les lignes affichées, sous une forme compacte :
+ * Le flux global (/marketplace/estimated-timetable?LineRef=ALL) contient TOUS les
+ * véhicules d'Île-de-France (~15 000 courses, ~10 Mo). On le lit en flux (streaming)
+ * et on ne garde que les lignes affichées, sous une forme compacte :
  *
  *   {
  *     t:   heure de récupération (epoch s),
@@ -20,7 +20,9 @@
  * Fonctionne à l'identique dans Node.js (>= 18) et dans Cloudflare Workers.
  */
 
-export const PRIM_ET_URL = 'https://prim.iledefrance-mobilites.fr/marketplace/estimated-timetable';
+// Depuis le 2 décembre 2026, sans paramètre, PRIM répond une liste vide : le flux de
+// toutes les lignes se demande avec LineRef=ALL (un seul appel, comme avant).
+export const PRIM_ET_URL = 'https://prim.iledefrance-mobilites.fr/marketplace/estimated-timetable?LineRef=ALL';
 
 export const LINE_IDS = new Set([
   'C01371', 'C01372', 'C01373', 'C01386', 'C01374', 'C01375', 'C01376', 'C01377', 'C01387',
