@@ -1244,7 +1244,7 @@ function elevation(data, ways) {
     // Seine. La rampe se fait alors hors du pont, plus raide (8 % au plus).
     const g = noWobble(gradeLimit(med));
     const c = g.map((v, i) => (med[i] > 0 ? Math.max(v, Math.min(med[i], 5)) : v));
-    return { pts, z: c.some((v, i) => v !== g[i]) ? noWobble(gradeLimit(c, 10, 2 * MAX_GRADE)) : g, ord };
+    return { pts, z: c.some((v, i) => v !== g[i]) ? noWobble(gradeLimit(c, 10, 2 * MAX_GRADE)) : g, ord, osm: med };
   });
 
   // 1 bis) croisements : écart vertical garanti entre deux lignes qui se croisent
@@ -1281,13 +1281,22 @@ function elevation(data, ways) {
     // côté, viaduc de Bir-Hakeim de l'autre) : le quai est au niveau du plus haut, la rampe
     // se fait dans le tunnel (la moyenne faisait redescendre le viaduc en pleine Seine)
     const all = around.length ? around : zs;
-    if (Math.max(...all) - Math.min(...all) > 7) target = Math.max(...all);
+    // … sauf si OSM met le quai lui-même en tunnel (ligne 6 à Bercy : la voie descend du
+    // pont dans le tunnel juste avant la station souterraine ; la règle du plus haut la
+    // mettait en hauteur et la descente se faisait après) : quai au niveau du tunnel,
+    // rampe plus raide (8 %) côté viaduc, comme en réalité
+    let steep = false;
+    if (Math.max(...all) - Math.min(...all) > 7) {
+      const osmAt = list.flatMap(({ si, atEnd }) => { const o = prof[si].osm || prof[si].z, n = o.length; return Array.from({ length: Math.min(F + 1, n) }, (_, k) => o[atEnd ? n - 1 - k : k]); });
+      const o = osmAt.length ? osmAt.reduce((a, v) => a + v, 0) / osmAt.length : 0;
+      if (o < -2) { target = Math.min(...all); steep = true; } else target = Math.max(...all);
+    }
     if (!reach && Math.max(...zs) - Math.min(...zs) < 0.3) continue;
     list.forEach(({ si, atEnd }) => {
       const z = prof[si].z, n = z.length;
       // transition assez longue pour ne pas dépasser la pente maximale
       const zEdge = z[atEnd ? Math.max(0, n - 1 - F - BLEND) : Math.min(n - 1, F + BLEND)];
-      const Bk = Math.max(BLEND, Math.ceil(Math.abs(zEdge - target) / (MAX_GRADE * 10) * 1.3));
+      const Bk = steep ? Math.max(6, Math.ceil(Math.abs(zEdge - target) / (2 * MAX_GRADE * 10))) : Math.max(BLEND, Math.ceil(Math.abs(zEdge - target) / (MAX_GRADE * 10) * 1.3));
       for (let k = 0; k < Math.min(F + Bk, n); k++) {
         const t = k < F ? 0 : (k - F) / Bk;
         const w = k < F ? 1 : 1 - t * t * (3 - 2 * t);

@@ -279,6 +279,16 @@ En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur rée
   tracé reçoit un profil d'altitude, lissé aux entrées de tunnel (`npm run build:data`) ;
 - les portions souterraines et sur viaduc sont dessinées en relief, avec leurs deux voies,
   uniquement à leur niveau (rien au sol ni entre la voie et le sol, pour ne pas surcharger) ;
+- **lecture comme sur une vue aérienne** (Google Maps) : sur un viaduc ou un pont, la voie
+  et les gares sont à leur hauteur sur leurs piliers ; à l'entrée d'un tunnel, la voie
+  descend dans une **tranchée** bordée de murs de béton puis passe sous la **tête du
+  tunnel** (piédroits et linteau) ; au-delà, en souterrain, la voie et les stations sont
+  **vues à travers le sol** : plus claires et translucides, les rames restent pleines.
+  Exemple : ligne 6 à Bercy, du viaduc du pont de Bercy au tunnel, station Bercy
+  souterraine ;
+- une station entre un tunnel et un viaduc prend le niveau qu'OSM donne à son quai (ligne 6
+  à Bercy : souterraine, la descente se fait juste après le pont, à 8 % au plus) ; si son
+  quai n'est pas en tunnel, celui du viaduc (Passy) ;
 - tracés contrôlés sur tout le réseau : pas de décrochement ni de courbe plus serrée que
   ce qu'un train peut prendre (lissage au-delà de 60 m de rayon en métro, 150 m en train),
   pente limitée à 4 % (les changements de niveau deviennent des rampes) ;
