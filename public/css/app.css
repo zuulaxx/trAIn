@@ -755,7 +755,9 @@ body:has(#panel:not([hidden])) .stats { opacity: 0; visibility: hidden; }
 .line-block > h3 small.count .mk { margin-left: 6px; }
 
 @media (max-width: 760px) {
-  .stats { bottom: calc(var(--safe-b) + 10px + 64px + 6px); display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-radius: 999px; }
+  /* capsule : jamais sous le bouton « i » ni la boussole (à droite, 48 px) */
+  .stats { bottom: calc(var(--safe-b) + 10px + 64px + 6px); display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-radius: 999px;
+    max-width: calc(100vw - var(--safe-l) - var(--safe-r) - 2 * var(--gap) - 52px); box-sizing: border-box; overflow: hidden; }
   .st-total small { display: none; }
   .st-total b { font-size: 1.05rem; }
   .st-modes { display: flex; gap: 9px; }
@@ -764,5 +766,13 @@ body:has(#panel:not([hidden])) .stats { opacity: 0; visibility: hidden; }
   .st-m .m-ico { min-width: 20px; height: 19px; }
   .kpi b { font-size: 1.28rem; }
 }
-@media (max-width: 380px) { .st-total { display: none; } }
+@media (max-width: 380px) {
+  .st-total { display: none; }
+  .st-modes { gap: 7px; }
+  .st-m b { font-size: .82rem; }
+}
+/* « Grandes lignes » sur deux lignes plutôt que de déborder de son bouton */
+@media (max-width: 400px) {
+  .chip .lbl { white-space: normal; text-align: center; line-height: 1.05; overflow-wrap: anywhere; }
+}
 @media (max-width: 960px) and (max-height: 500px) and (orientation: landscape) { .stats { bottom: calc(var(--safe-b) + 8px); } }
