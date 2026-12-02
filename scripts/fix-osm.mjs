@@ -856,6 +856,97 @@ function elevationFinder(net, ways) {
   return finder;
 }
 
+/** Plus haut profil ≤ z dont la pente ne dépasse pas grade (rampes autour d'un abaissement). */
+function lowerEnvelope(z, step = 10, grade = MAX_GRADE) {
+  const d = grade * step, n = z.length, f = z.slice(), b = z.slice();
+  for (let i = 1; i < n; i++) f[i] = Math.min(z[i], f[i - 1] + d);
+  for (let i = n - 2; i >= 0; i--) b[i] = Math.min(z[i], b[i + 1] + d);
+  return f.map((v, i) => Math.min(v, b[i]));
+}
+/** Plus bas profil ≥ z dont la pente ne dépasse pas grade (rampes autour d'un relèvement). */
+function upperEnvelope(z, step = 10, grade = MAX_GRADE) {
+  const d = grade * step, n = z.length, f = z.slice(), b = z.slice();
+  for (let i = 1; i < n; i++) f[i] = Math.max(z[i], f[i - 1] - d);
+  for (let i = n - 2; i >= 0; i--) b[i] = Math.max(z[i], b[i + 1] - d);
+  return f.map((v, i) => Math.max(v, b[i]));
+}
+
+/**
+ * Croisements entre lignes : deux voies qui se croisent sur le plan doivent être à des
+ * niveaux nettement différents (rame affichée ≈ 4,8 m de haut : 6,5 m entre les rails),
+ * comme dans la réalité où l'une passe sous l'autre (ligne 11 sous la ligne 1 à Hôtel de
+ * Ville). Les profondeurs types par ligne rapprochaient des lignes qu'OSM met à deux
+ * niveaux différents.
+ *  - Qui passe dessous : l'ordre OSM (layer / level) ; à égalité, la ligne la plus basse.
+ *  - Souterrain : la ligne du dessous descend ; au sol sous un viaduc : le viaduc monte.
+ *  - Voies parallèles au même niveau OSM (voies communes, RER B et D) et croisements à
+ *    niveau au sol : inchangés.
+ * Les rampes autour de chaque correction restent à 4 %. Renvoie le nombre de corrections.
+ */
+const SEP = 6.5; // m entre les rails : rame affichée ≈ 4,8 m (models.js), + marge et simplification des tracés
+function separateCrossings(prof, lineOf, net) {
+  const C = 0.0002;
+  const ids = [...lineOf.keys()].filter((si) => prof[si] && prof[si].pts.length > 1);
+  let fixes = 0;
+  for (let pass = 0; pass < 6; pass++) {
+    // index des points (tous les 10 m) de chaque tracé
+    const grid = new Map();
+    for (const si of ids) {
+      const { pts } = prof[si];
+      for (let i = 0; i < pts.length; i++) {
+        const k = Math.floor(pts[i][0] / C) + ':' + Math.floor(pts[i][1] / C);
+        if (!grid.has(k)) grid.set(k, []);
+        grid.get(k).push(si * 1e6 + i);
+      }
+    }
+    const dirOf = (si, i) => { const p = prof[si].pts, a = p[Math.max(0, i - 1)], b = p[Math.min(p.length - 1, i + 1)]; return Math.atan2(b[1] - a[1], (b[0] - a[0]) * Math.cos(rad(a[1]))); };
+    const caps = new Map(), floors = new Map();
+    const setCap = (si, i, v) => { if (!caps.has(si)) caps.set(si, prof[si].z.map(() => Infinity)); const c = caps.get(si); c[i] = Math.min(c[i], v); };
+    const setFloor = (si, i, v) => { if (!floors.has(si)) floors.set(si, prof[si].z.map(() => -Infinity)); const f = floors.get(si); f[i] = Math.max(f[i], v); };
+    for (const si of ids) {
+      const A = prof[si], la = lineOf.get(si);
+      for (let i = 0; i < A.pts.length; i++) {
+        const p = A.pts[i], cx = Math.floor(p[0] / C), cy = Math.floor(p[1] / C);
+        for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const key of grid.get(x + ':' + y) || []) {
+          const sj = Math.floor(key / 1e6), j = key % 1e6;
+          if (sj <= si || lineOf.get(sj) === la) continue;
+          const B = prof[sj];
+          if (dist(p, B.pts[j]) > 8) continue;
+          let da = Math.abs(dirOf(si, i) - dirOf(sj, j)) % Math.PI; if (da > Math.PI / 2) da = Math.PI - da;
+          if (da < 0.5) continue; // voies parallèles (voies communes, faisceaux) : pas un croisement
+          const oa = A.ord[i] ?? 0, ob = B.ord[j] ?? 0, za = A.z[i], zb = B.z[j];
+          if (Math.abs(za - zb) >= SEP - 0.05) continue;
+          if (oa === ob && Math.abs(za) < 0.5 && Math.abs(zb) < 0.5) continue; // croisement à niveau au sol
+          // qui passe dessous : l'ordre OSM, sinon la plus basse, sinon la plus profonde d'habitude
+          let aDeep;
+          if (oa !== ob) aDeep = oa < ob;
+          else if (Math.abs(za - zb) > 0.05) aDeep = za < zb;
+          else aDeep = baseOf(net, la) >= baseOf(net, lineOf.get(sj));
+          const [dS, dI, dZ, dO, uS, uI, uZ, uO] = aDeep ? [si, i, za, oa, sj, j, zb, ob] : [sj, j, zb, ob, si, i, za, oa];
+          if (dO < 0) {
+            // la voie du dessous est souterraine pour OSM : elle descend, sans dépasser de
+            // plus de 25 m la profondeur maximale habituelle de sa ligne
+            const floorZ = -(maxOf(net, lineOf.get(dS)) + 25);
+            const target = uZ - SEP;
+            if (target >= floorZ) setCap(dS, dI, target);
+          } else if (uO > 0 || uZ > 0.3) {
+            // au sol (ou en hauteur) sous une voie en hauteur : le viaduc monte (15 m au plus)
+            const target = dZ + SEP;
+            if (target <= 15) setFloor(uS, uI, target);
+          }
+          // sinon (OSM : voie du dessous au sol, celle du dessus souterraine) : contradictoire, inchangé
+        }
+      }
+    }
+    if (!caps.size && !floors.size) break;
+    for (const [si, c] of caps) { prof[si].z = lowerEnvelope(prof[si].z.map((v, i) => Math.min(v, c[i]))); fixes++; }
+    for (const [si, f] of floors) { prof[si].z = upperEnvelope(prof[si].z.map((v, i) => Math.max(v, f[i]))); fixes++; }
+  }
+  return fixes;
+}
+const baseOf = (net, line) => lineDepth(net.lines[line], 1);
+const maxOf = (net, line) => lineDepth(net.lines[line], 99);
+
 function elevation(data, ways) {
   const net = new Network(data);
   const lineOf = new Map();
@@ -870,13 +961,15 @@ function elevation(data, ways) {
     total++;
     // altitude brute, avec la direction locale du tracé
     const Lsi = net.lines[lineOf.get(si)];
-    const raw = pts.map((p, i) => {
+    const osmZ = pts.map((p, i) => {
       const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
-      const z = find(p, Math.atan2(b[1] - a[1], (b[0] - a[0]) * Math.cos(rad(p[1]))));
-      // souterrain : profondeur réelle de la ligne à ce niveau OSM
-      return z != null && z < 0 ? -lineDepth(Lsi, Math.round(-z / PER_LEVEL)) : z;
+      return find(p, Math.atan2(b[1] - a[1], (b[0] - a[0]) * Math.cos(rad(p[1]))));
     });
-    if (raw.every((z) => !z)) return { pts, z: pts.map(() => 0) }; // au sol (ou inconnu) sur tout le tracé
+    // niveau OSM (ordre des lignes aux croisements : qui passe dessous), lissé sur ± 60 m
+    const ord = osmZ.map((_, i) => { const w = osmZ.slice(Math.max(0, i - 6), i + 7).map((v) => v ?? 0).sort((x, y) => x - y); return w[w.length >> 1]; });
+    // souterrain : profondeur réelle de la ligne à ce niveau OSM
+    const raw = osmZ.map((z) => (z != null && z < 0 ? -lineDepth(Lsi, Math.round(-z / PER_LEVEL)) : z));
+    if (raw.every((z) => !z)) return { pts, z: pts.map(() => 0), ord }; // au sol (ou inconnu) sur tout le tracé
     // gare sur viaduc ou souterraine sans étiquette « pont » / « tunnel » dans OSM : un court
     // passage « au sol » (≤ 150 m) entre deux portions au même niveau est comblé
     for (let i = 0; i < raw.length;) {
@@ -903,8 +996,11 @@ function elevation(data, ways) {
     // Seine. La rampe se fait alors hors du pont, plus raide (8 % au plus).
     const g = noWobble(gradeLimit(med));
     const c = g.map((v, i) => (med[i] > 0 ? Math.max(v, Math.min(med[i], 5)) : v));
-    return { pts, z: c.some((v, i) => v !== g[i]) ? noWobble(gradeLimit(c, 10, 2 * MAX_GRADE)) : g };
+    return { pts, z: c.some((v, i) => v !== g[i]) ? noWobble(gradeLimit(c, 10, 2 * MAX_GRADE)) : g, ord };
   });
+
+  // 1 bis) croisements : écart vertical garanti entre deux lignes qui se croisent
+  let sep = separateCrossings(prof, lineOf, net);
 
   // 2) continuité en gare : chaque tronçon est calculé à part, et deux tronçons qui se
   // suivent n'arrivaient pas forcément à la même hauteur (« marche » en plein tunnel, ligne 6
@@ -953,6 +1049,10 @@ function elevation(data, ways) {
     });
     if (reach) flat++; else joined++;
   }
+
+  // 2 bis) croisements, de nouveau (la mise à plat des quais a pu les rapprocher)
+  sep += separateCrossings(prof, lineOf, net);
+  console.log(`Croisements : ${sep} corrections d'écart vertical entre lignes`);
 
   // 3) simplification 3D et enregistrement
   data.shapes = data.shapes.map((enc, si) => {

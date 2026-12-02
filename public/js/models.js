@@ -61,11 +61,12 @@ export function exaggeration() {
 export function verticalScale() { return 1; }
 
 /**
- * Exagération des hauteurs des maquettes (rames, quais, voûtes) : limitée à ×2,4 pour
- * qu'une rame tienne dans son tunnel à sa profondeur réelle (les largeurs, elles, restent
- * grossies pour rester visibles en vue éloignée).
+ * Exagération des hauteurs des maquettes (rames, quais, voûtes) : ×1,6 (rame de métro
+ * ≈ 4,8 m), pour qu'une rame tienne dans son tunnel à sa profondeur réelle et que deux
+ * lignes qui se croisent à des niveaux réalistes (≈ 6,5 m d'écart, cf. fix-osm.mjs) ne
+ * se touchent pas. Les largeurs restent grossies (×2,2) pour être visibles vues de dessus.
  */
-export function heightScale(zoom) { return Math.min(exaggeration(zoom).w, 2.4); }
+export function heightScale(zoom) { return Math.min(exaggeration(zoom).w, 1.6); }
 
 /**
  * Altitude affichée (m) d'une voie : hauteur réelle au-dessus du sol (viaducs, à la même

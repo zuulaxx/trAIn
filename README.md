@@ -17,8 +17,8 @@ partout en France.
   vue éloignée, les trains deviennent de grandes pastilles.
 - **Taille réelle, la même à tous les zooms** : en vue 3D, rames, stations, viaducs et
   écart entre les voies suivent la carte, comme les immeubles (rien ne grossit quand on
-  dézoome). Longueur réelle (une rame tient dans son quai réel), largeur ×2,2 et hauteur
-  ×2,2 au plus pour qu'une rame reste visible et tienne dans son tunnel.
+  dézoome). Longueur réelle (une rame tient dans son quai réel), largeur ×2,2 pour qu'une
+  rame reste visible vue de dessus, hauteur ×1,6 pour qu'elle tienne dans son tunnel.
 - **Clic sur une gare** : les prochains passages dans les deux sens, pour chaque ligne,
   avec le quai, le code mission (RER) et les retards ou suppressions.
 - **Clic sur un train** : toutes les gares qu'il dessert, avec l'heure d'arrivée prévue à
@@ -254,6 +254,12 @@ En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur rée
   le long de la Seine ≈ 6 à 8 m. Les niveaux OSM (layer / level) donnent l'ordre des
   lignes (2 m de plus par niveau), dans la limite d'une profondeur maximale par ligne :
   on se repère sur la carte comme dans la réalité ;
+- **croisements** : deux lignes qui se croisent sont toujours à des niveaux nettement
+  différents (6,5 m entre les rails), dans l'ordre donné par OSM : la ligne du dessous
+  descend en tunnel (ligne 11 sous la ligne 1 à Hôtel de Ville), un viaduc monte au-dessus
+  d'une voie au sol, avec des rampes de 4 %. Voies communes (RER B et D) et croisements à
+  niveau au sol inchangés. À Châtelet : ligne 1 à 10 m, 4 à 12 m, 11 à 14 m, 7 à 20 m,
+  14 et RER A à 28 m, RER D à 25 m ;
 - **rampes réalistes** (4 % au plus) : une voie ne descend qu'une fois entrée dans son
   tunnel, un viaduc garde sa hauteur jusqu'au bout et la rampe se fait sur le remblai
   d'accès ; une voie basse (moins de 4,5 m) repose sur un remblai, plus haut sur des
@@ -263,8 +269,9 @@ En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur rée
   compte comme souterrain (EOLE à La Défense) ;
 - **contrôle de toutes les lignes** (`npm run audit:3d`, après `npm run build:data`) :
   chaque tracé (point tous les 10 m) est comparé aux voies OSM (portion en l'air sans
-  pont, souterraine sans tunnel, viaduc ou tunnel ignorés) et chaque station à sa
-  hauteur attendue (stations aériennes du métro). Résultat : 99,7 % des 3 283 km
+  pont, souterraine sans tunnel, viaduc ou tunnel ignorés), chaque croisement entre deux
+  lignes (écart vertical suffisant) et chaque station à sa hauteur attendue (stations
+  aériennes du métro). Résultat : 99,7 % des 3 283 km
   conformes et les 923 stations à la bonne hauteur ; les écarts restants sont des
   rampes de remblai un peu plus longues que prévu et quelques bifurcations où deux voies
   parallèles se croisent par un saut-de-mouton ;
