@@ -2,11 +2,12 @@ name: Mise à jour du réseau (GTFS IDFM et grandes lignes SNCF)
 
 on:
   schedule:
-    # Chaque jour à 5h00, heure de Paris. GitHub ne connaît que l'heure UTC :
-    # 3h00 UTC en heure d'été, 4h00 UTC en heure d'hiver. Les deux horaires sont
-    # programmés et la première étape ne garde que celui qui tombe à 5h à Paris.
-    - cron: '0 3 * * *'
-    - cron: '0 4 * * *'
+    # Chaque jour à 5h18, heure de Paris (pas à l'heure pile, où GitHub, très chargé,
+    # retarde ou saute des déclenchements). GitHub ne connaît que l'heure UTC :
+    # 3h18 UTC en heure d'été, 4h18 UTC en heure d'hiver. Les deux horaires sont
+    # programmés et la première étape ne garde que celui qui tombe à 5h18 à Paris.
+    - cron: '18 3 * * *'
+    - cron: '18 4 * * *'
   workflow_dispatch:
 
 permissions:
@@ -16,13 +17,13 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: 5h00 à Paris ?
+      - name: 5h18 à Paris ?
         id: when
         run: |
           off=$(TZ=Europe/Paris date +%z) # +0200 en été, +0100 en hiver
           case "${{ github.event_name }}|${{ github.event.schedule }}|$off" in
-            workflow_dispatch*|"schedule|0 3 * * *|+0200"|"schedule|0 4 * * *|+0100") echo "run=true" >> "$GITHUB_OUTPUT" ;;
-            *) echo "Pas 5h00 à Paris (décalage $off) : rien à faire" ;;
+            workflow_dispatch*|"schedule|18 3 * * *|+0200"|"schedule|18 4 * * *|+0100") echo "run=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Pas 5h18 à Paris (décalage $off) : rien à faire" ;;
           esac
       - if: steps.when.outputs.run == 'true'
         uses: actions/checkout@v4

@@ -25,6 +25,7 @@
  * quai comme en réalité.
  */
 import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
+import { anchorMaterial } from './anchor.js';
 import { RAIL_PX } from './tracks.js';
 import { distance } from './network.js';
 import { segmentGrid, neighbours, fit } from './station-fit.js';
@@ -58,8 +59,9 @@ export class StationLayer {
     this.depth = depth;
     this.group = new THREE.Group();
     depth.group.add(this.group);
-    this.solid = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
-    this.glass = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, depthWrite: false });
+    // dessinées au-dessus de leur position sur la carte, à leur profondeur (cf. anchor.js)
+    this.solid = anchorMaterial(new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }), 'attribute');
+    this.glass = anchorMaterial(new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, depthWrite: false }), 'attribute');
     this.textures = new Map();
     this.stops = this.collect();
     this.last = null;
@@ -126,7 +128,7 @@ export class StationLayer {
     for (const ch of [...this.group.children]) { this.group.remove(ch); ch.geometry.dispose(); if (ch.material.map) ch.material.dispose(); }
     const dz = this.depth, f = zoom <= 12 ? 0 : zoom < 14.5 ? (Math.pow(2, zoom - 12) - 1) / (Math.pow(2, 2.5) - 1) : zoom <= 17.13 ? 1 : Math.pow(2, Math.min(zoom, 22) - 17.13);
     const pxR = (f * dz.K) / (512 * Math.pow(2, zoom)); // unités locales par pixel (line-offset)
-    const S = { P: [], C: [], I: [] }, G = { P: [], C: [], I: [] };
+    const S = { P: [], C: [], I: [], Z: [], base: 0 }, G = { P: [], C: [], I: [], Z: [], base: 0 };
     const plates = [];
     this.grid ||= segmentGrid(this.net);
     const shown = (l) => (!this.modes || this.modes.has(l.mode)) && (!this.highlight || this.highlight === l.id);
@@ -151,6 +153,7 @@ export class StationLayer {
         prof.push({ L, n: [t[1], -t[0]], z: this.net.elevAt(line.id, q.p[0], q.p[1]) });
       }
       const zMid = prof[prof.length >> 1].z;
+      S.base = G.base = zMid * vz; // niveau de la voie (ancrage au sol, cf. anchor.js)
       const kind = zMid <= -3 ? 'under' : zMid >= 3 ? 'viaduct' : 'surface';
       const off = (RAIL_PX[line.mode] ?? RAIL_PX.rer) * pxR;
       const m0 = off + (d.halfW + d.gap) * uw, m1 = m0 + d.plat * uw, mw = m1 + 0.35 * uw;
@@ -197,7 +200,7 @@ export class StationLayer {
           // plaques au nom de la station sur les piédroits, tous les ≈ 30 m réels
           if (vault >= d.h + 2.8) {
             const pe = Math.max(1, Math.round(30 / ((sb - sa) / N / scale)));
-            for (let i = Math.max(1, pe >> 1); i < N; i += pe) for (const side of [-1, 1]) if (hasPlat(side) && !W(side).limited) plates.push({ name: this.net.stations[stop.st].name, i, side, P, prof, mw: W(side).mw, d, uw, vz });
+            for (let i = Math.max(1, pe >> 1); i < N; i += pe) for (const side of [-1, 1]) if (hasPlat(side) && !W(side).limited) plates.push({ name: this.net.stations[stop.st].name, i, side, P, prof, mw: W(side).mw, d, uw, vz, base: zMid * vz });
           }
         }
       } else {
@@ -222,6 +225,7 @@ export class StationLayer {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(B.P, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(B.C, 4));
+    g.setAttribute('aBase', new THREE.Float32BufferAttribute(B.Z, 1));
     g.setIndex(B.I);
     const m = new THREE.Mesh(g, mat);
     m.frustumCulled = false; m.renderOrder = order;
@@ -229,15 +233,16 @@ export class StationLayer {
   }
 
   /** Plaque émaillée bleue au nom de la station (comme sur les quais du métro). */
-  plate({ name, i, side, prof, mw, d, uw, vz }) {
+  plate({ name, i, side, prof, mw, d, uw, vz, base }) {
     const p = prof[i], q = prof[Math.min(prof.length - 1, i + 1)], o = prof[Math.max(0, i - 1)];
     const t = norm([q.L[0] - o.L[0], q.L[1] - o.L[1]]);
     const w = 4.2 * uw, h = 0.9 * uw, lat = mw - 0.05 * uw, z = p.z * vz + (d.h + 1.7) * uw;
     const cx = p.L[0] + p.n[0] * side * lat, cy = p.L[1] + p.n[1] * side * lat;
     const geo = new THREE.PlaneGeometry(w, h);
+    geo.setAttribute('aBase', new THREE.Float32BufferAttribute(new Array(geo.attributes.position.count).fill(base), 1));
     let tex = this.textures.get(name);
     if (!tex) { tex = plateTexture(name); this.textures.set(name, tex); }
-    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide }));
+    const mesh = new THREE.Mesh(geo, anchorMaterial(new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide }), 'attribute'));
     // plan vertical, parallèle à la voie, face aux quais
     mesh.position.set(cx, cy, z);
     const ang = Math.atan2(t[1], t[0]);
@@ -269,6 +274,7 @@ function plateTexture(name) {
 function quad(B, a, b, c, d, col) {
   const i = B.P.length / 3;
   B.P.push(...a, ...b, ...c, ...d);
+  B.Z.push(B.base, B.base, B.base, B.base);
   for (let k = 0; k < 4; k++) B.C.push(...col);
   B.I.push(i, i + 1, i + 2, i, i + 2, i + 3);
 }
