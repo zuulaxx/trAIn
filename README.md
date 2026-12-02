@@ -57,6 +57,27 @@ changent pas.
   - respect des réglages « réduire la transparence », « augmenter le contraste » et
     « réduire les animations ».
 
+### Compteur de vitesse
+
+En bas de l'écran (ordinateur et téléphone), un compteur donne la **vitesse réelle de
+déplacement** en km/h : à pied, à vélo, en voiture, en train, en métro aérien. Toucher
+pour l'activer (la localisation est demandée), toucher à nouveau pour l'arrêter.
+
+- **Source : la vitesse « Doppler » mesurée par la puce GPS**, pas les positions
+  successives. Elle vient du décalage de fréquence des signaux des satellites et est
+  précise à environ 0,5 km/h. Un filtre (vitesse et accélération) réduit son bruit sans
+  retard quand le train accélère ou freine ; une valeur aberrante isolée est écartée.
+- **Précision affichée** (« GPS ±1 km/h ») ; la vitesse n'est affichée que si elle est
+  sûre à 2 km/h près. Sur des trajets simulés avec le bruit d'un GPS de téléphone
+  (marche, vélo, RER qui accélère jusqu'à 90 km/h, métro aérien qui s'arrête en station,
+  train qui freine) : erreur sous 1,2 km/h dans 95 % des cas (`test/speed.test.mjs`).
+- **À l'arrêt : 0 km/h** (le bruit du GPS ne fait pas croire à un déplacement).
+- **Sans GPS, pas de chiffre faux** : le compteur dit pourquoi. « Pas de signal GPS »
+  (métro souterrain, tunnel, intérieur), « GPS trop imprécis » (ordinateur : position par
+  le Wi-Fi), « Vitesse GPS non fournie » (appareil qui ne la donne pas). Calculer la
+  vitesse à partir des positions a été essayé et écarté : avec un GPS de téléphone, elle
+  ne tient pas 2 km/h (jusqu'à 48 km/h d'erreur sur un métro qui s'arrête en station).
+
 ### Sur l'écran d'accueil du téléphone
 
 trAIn s'installe comme une application, avec son icône :
@@ -547,6 +568,7 @@ public/            site (HTML/CSS/JS, sans étape de build)
   js/station-fit.js stations 3D dans les pôles : voies communes, voisines, lignes au-dessus
   js/locate.js     localisation : reconnaissance du train à bord
   js/stats.js      statistiques de circulation (widget, fiches ligne et station)
+  js/speed.js      compteur de vitesse (vitesse Doppler du GPS, filtrée)
   js/mainline.js   grandes lignes : horaires SNCF → positions, tableaux des départs
   js/mainline-models.js  maquettes 3D des TGV, Intercités, TER (compositions, livrées)
   js/main.js       carte MapLibre et interface
