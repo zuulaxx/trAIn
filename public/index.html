@@ -59,6 +59,12 @@
 
   <button id="stats" class="stats glass" type="button" aria-label="Statistiques de circulation" hidden></button>
 
+  <button id="speed" class="speed glass" type="button" data-state="off" aria-pressed="false" aria-label="Compteur de vitesse : toucher pour l'activer">
+    <svg class="sp-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.2 17.5a9 9 0 1 1 15.6 0" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><path d="M12 13.2l4.6-4.4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="12" cy="13.4" r="1.9" fill="currentColor"/></svg>
+    <span class="sp-main"><b class="sp-val">—</b><span class="sp-unit">km/h</span></span>
+    <span class="sp-note">Vitesse</span>
+  </button>
+
   <div class="tools glass" role="toolbar" aria-label="Affichage" aria-orientation="vertical">
     <button id="btn-3d" class="tool" aria-pressed="true" title="Vue 3D / 2D">3D</button>
     <button id="btn-lines" class="tool" aria-expanded="false" aria-controls="legend" title="Liste des lignes">

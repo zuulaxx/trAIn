@@ -8,6 +8,7 @@ import { MainlineLayer, glFootprint, consistSVG } from './mainline-models.js';
 import { initSheet } from './sheet.js';
 import { BoardDetector, project, dist as gdist } from './locate.js';
 import { summarize, headway, headwayTxt, topDests, GL_GROUPS, LATE_IDF, LATE_GL } from './stats.js';
+import { SpeedMeter } from './speed.js';
 
 /* global maplibregl */
 
@@ -1874,9 +1875,85 @@ async function start() {
   if (map.isStyleLoaded()) ready(); else map.once('load', ready);
 }
 
+// ------------------------------------------------------------------ compteur de vitesse
+// Vitesse réelle de déplacement d'après le GPS du téléphone (vitesse Doppler, voir
+// speed.js) : à pied, à vélo, en train, en métro aérien. Sans GPS (métro souterrain,
+// ordinateur), le compteur le dit au lieu d'afficher une vitesse fausse.
+const spd = { meter: new SpeedMeter(), watch: null, timer: null, denied: false };
+const SPEED_PREF = 'trAIn.speed';
+
+function speedStart() {
+  if (!('geolocation' in navigator)) { renderSpeed('Pas de GPS sur cet appareil'); return; }
+  spd.meter.reset();
+  spd.denied = false;
+  spd.watch = navigator.geolocation.watchPosition(onSpeedFix, onSpeedError, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+  clearInterval(spd.timer);
+  spd.timer = setInterval(() => renderSpeed(), 1000);
+  try { localStorage.setItem(SPEED_PREF, '1'); } catch { /* stockage indisponible */ }
+  renderSpeed();
+}
+
+function speedStop() {
+  if (spd.watch != null) navigator.geolocation.clearWatch(spd.watch);
+  clearInterval(spd.timer);
+  spd.watch = spd.timer = null;
+  try { localStorage.removeItem(SPEED_PREF); } catch { /* stockage indisponible */ }
+  renderSpeed();
+}
+
+function onSpeedFix(p) {
+  const c = p.coords;
+  // heure de réception : l'horodatage du relevé peut venir d'une autre horloge (heure GPS
+  // sur certains Android) ou d'une position mise en cache
+  spd.meter.push({ t: Date.now() / 1000, acc: c.accuracy, speed: c.speed });
+  renderSpeed();
+}
+
+function onSpeedError(e) {
+  if (e.code === 1) { spd.denied = true; speedStop(); toast('Localisation refusée : autorise-la pour ce site dans les réglages, puis touche à nouveau le compteur.', true, 8000); }
+  renderSpeed();
+}
+
+/** Affichage du compteur (note : message forcé, par exemple appareil sans localisation). */
+function renderSpeed(note) {
+  const b = $('#speed');
+  if (!b) return;
+  let state, val = '—', txt;
+  if (note) { state = 'none'; txt = note; }
+  else if (spd.watch == null) { state = 'off'; txt = spd.denied ? 'Localisation refusée' : 'Toucher pour activer'; }
+  else {
+    const r = spd.meter.read(Date.now() / 1000);
+    const pm = r.sigma != null ? `GPS ±${Math.max(1, Math.ceil(r.sigma))} km/h` : 'GPS';
+    switch (r.status) {
+      case 'ok': state = 'ok'; val = String(r.kmh); txt = pm; break;
+      case 'stale': state = 'stale'; val = String(r.kmh); txt = 'Signal GPS faible…'; break;
+      case 'imprecise': state = 'none'; txt = 'GPS trop imprécis'; break;
+      case 'nodoppler': state = 'none'; txt = 'Vitesse GPS non fournie'; break;
+      case 'lost': state = 'none'; txt = 'Pas de signal GPS'; break;
+      default: state = 'wait'; txt = 'Recherche du GPS…';
+    }
+  }
+  b.dataset.state = state;
+  b.setAttribute('aria-pressed', String(spd.watch != null));
+  b.querySelector('.sp-val').textContent = val;
+  b.querySelector('.sp-note').textContent = txt;
+  const why = { imprecise: ' (pas de GPS précis : ordinateur, intérieur)', lost: ' (métro souterrain, tunnel, intérieur)' };
+  b.title = spd.watch == null ? 'Compteur de vitesse (GPS) : toucher pour l\'activer' : `Vitesse de déplacement d'après le GPS${state === 'ok' ? '' : ' · ' + txt + (why[spd.meter.read(Date.now() / 1000).status] || '')} · toucher pour arrêter`;
+  b.setAttribute('aria-label', state === 'ok' || state === 'stale' ? `Vitesse : ${val} kilomètres par heure, ${txt}` : `Compteur de vitesse : ${txt}`);
+}
+
+$('#speed').addEventListener('click', () => (spd.watch == null ? speedStart() : speedStop()));
+// réactivé à l'ouverture s'il était allumé et que la localisation est déjà autorisée
+(async () => {
+  let on = false;
+  try { on = localStorage.getItem(SPEED_PREF) === '1'; } catch { /* stockage indisponible */ }
+  if (!on || !navigator.permissions?.query) { renderSpeed(); return; }
+  try { if ((await navigator.permissions.query({ name: 'geolocation' })).state === 'granted') speedStart(); else renderSpeed(); } catch { renderSpeed(); }
+})();
+
 // aide au débogage depuis la console
 window.trAIn = {
-  map, trainLayer, get loc() { return loc; }, get gl() { return gl; }, get live() { return live; }, get net() { return net; }, showGlStation: (u) => showGlStation(u),
+  map, trainLayer, speed: spd, renderSpeed: () => renderSpeed(), get loc() { return loc; }, get gl() { return gl; }, get live() { return live; }, get net() { return net; }, showGlStation: (u) => showGlStation(u),
   pickGl: (cat = 'inoui') => {
     const x = gl?.positions(nowSec()).find((y) => y.tr.cat === cat && y.s.kind === 'moving' && y.units > 1) || gl?.positions(nowSec()).find((y) => y.tr.cat === cat && y.s.kind === 'moving');
     if (x) showGlTrain(x.tr.id);
