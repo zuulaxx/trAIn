@@ -313,4 +313,11 @@ if (doubled.length) { console.log(`\nMême voie dessinée à deux hauteurs (3 m 
 if (portals.length) { console.log(`\nEntrées de tunnel mal placées : ${portals.length}`); for (const x of portals.slice(0, 40)) console.log(`  ${x.line} : ${x.why} vers ${x.at[1].toFixed(5)}, ${x.at[0].toFixed(5)}`); n += portals.length; }
 if (gaps.length) { console.log(`\nGares où les voies d'une ligne ne se raccordent pas : ${gaps.length}`); for (const x of gaps.slice(0, 30)) console.log('  ' + x); n += gaps.length; }
 if (offRail.length) { console.log(`\nTrajets de trains à plus de 25 m des rails dessinés : ${offRail.length}`); for (const x of offRail.slice(0, 30)) console.log('  ' + x); n += offRail.length; }
+// --strict (mise à jour automatique) : échec si une voie est coupée, une gare non
+// raccordée ou un train hors de ses rails ; le site garde alors les données de la veille
+const blocking = steps.length + gaps.length + offRail.length;
+if (process.argv.includes('--strict') && blocking) {
+  console.log(`\n${n} défaut(s), dont ${blocking} bloquant(s) (voies coupées, gares non raccordées, trains hors des rails) : mise à jour refusée.`);
+  process.exit(1);
+}
 console.log(`\n${n} défaut(s). Stations contrôlées : ${stations}. Tracés contrôlés : ${(totalM / 1000).toFixed(0)} km, ${(100 * okM / totalM).toFixed(1)} % conformes.`);

@@ -37,12 +37,16 @@ jobs:
         run: npm run build:france
       - if: steps.when.outputs.run == 'true'
         run: npm test
+      # contrôle des voies : une voie coupée, une gare non raccordée ou un train hors de
+      # ses rails arrête la mise à jour (le site garde les données de la veille)
+      - if: steps.when.outputs.run == 'true'
+        run: node --max-old-space-size=4000 scripts/audit-3d.mjs --strict
       - name: Commit si le réseau a changé
         if: steps.when.outputs.run == 'true'
         run: |
-          if git diff --quiet -- public/data/network.json public/data/france.json data/sncf-horaires.json; then echo "Pas de changement"; exit 0; fi
+          if git diff --quiet -- public/data/network.json public/data/voies.json public/data/france.json data/sncf-horaires.json && [ -z "$(git status --porcelain -- public/data/voies.json)" ]; then echo "Pas de changement"; exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public/data/network.json public/data/france.json data/sncf-horaires.json
+          git add public/data/network.json public/data/voies.json public/data/france.json data/sncf-horaires.json
           git commit -m "Mise à jour automatique du réseau (GTFS IDFM, horaires SNCF)"
           git push

@@ -64,6 +64,21 @@ changent pas.
   - respect des réglages « réduire la transparence », « augmenter le contraste » et
     « réduire les animations ».
 
+### Votre position sur la carte
+
+Dès que la localisation est activée (bouton flèche, compteur de vitesse, ou à bord d'un
+train), votre position s'affiche comme dans Google Maps ou Plans :
+
+- **point bleu** à l'endroit où vous êtes ;
+- **cercle de précision** autour : la zone où vous vous trouvez à coup sûr. Quand la
+  position est imprécise (à l'intérieur, par le Wi-Fi), le cercle est plus large et plus
+  clair, et le point plus pâle ;
+- **cône de direction** : vers où vous allez quand vous vous déplacez (cap du GPS), vers où
+  vous tenez le téléphone à l'arrêt (boussole ; sur iPhone, l'accès à l'orientation est
+  demandé au premier appui). Plus large si la boussole est imprécise ;
+- **point gris** sur le train quand vous êtes à bord et que le GPS ne capte plus
+  (souterrain) : position estimée d'après le temps réel.
+
 ### Compteur de vitesse
 
 En bas de l'écran (ordinateur et téléphone), un compteur donne la **vitesse réelle de
@@ -383,8 +398,13 @@ En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur rée
   Paris-Bercy → Sens 112 km. Là où les tracés publiés ont un trou, le trajet est une ligne
   droite (2 tronçons sur 1 466). Les petits crochets de raccord entre le point d'une gare
   et les voies (185 tronçons, Paris Gare de Lyon) sont retirés : un train à quai n'est plus
-  plié en équerre. Plusieurs trains à quai dans la même gare (terminus parisiens) sont
-  dessinés côte à côte, sur des voies voisines, au lieu d'être superposés.
+  plié en équerre.
+- **Voie à quai** : un train à quai est posé sur la voie annoncée par la SNCF (Paris Bercy
+  voie S, Gare de Lyon voie K, Saint-Lazare voie 22…), d'après les voies d'OpenStreetMap
+  (`railway:track_ref`, 60 gares d'Île-de-France, `public/data/voies.json`). Au départ il
+  suit sa voie jusqu'au raccord avec son trajet, à l'arrivée il rejoint sa voie de même.
+  Sans voie annoncée (ou inconnue d'OSM : « Hall 1 », numérotation différente), les
+  trains à quai d'une même gare sont dessinés côte à côte.
 - **Sens de circulation** : à gauche, comme sur tout le réseau français, et à droite en
   Alsace-Moselle.
 - **Temps réel** : le flux SNCF est renouvelé toutes les ≈ 95 s. Le serveur le récupère

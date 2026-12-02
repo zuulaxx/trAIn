@@ -234,6 +234,79 @@ function main() {
   unifyLegs(data, ctx, ways ? loadPlatforms() : [], ways);
   if (ways) elevation(data, ways);
   fs.writeFileSync(OUT, JSON.stringify(data));
+  if (ways) buildVoies(ways);
+}
+
+/**
+ * Voies à quai des gares grandes lignes d'Île-de-France (Paris Bercy : voies P, R, S, T, U,
+ * V… ; Gare de Lyon : A à N et 5 à 23), d'après OpenStreetMap (railway:track_ref). Le site
+ * pose chaque train à quai sur la voie annoncée par la SNCF et le fait partir ou arriver le
+ * long de cette voie. → public/data/voies.json : { uic: { voie: polyligne } }
+ */
+const VOIES_OUT = path.join(ROOT, 'public', 'data', 'voies.json');
+function buildVoies(ways) {
+  const FR = path.join(ROOT, 'public', 'data', 'france.json');
+  if (!fs.existsSync(FR)) return;
+  const stations = JSON.parse(fs.readFileSync(FR, 'utf8')).stations;
+  const REF = /^(?:[A-Z]{1,2}|\d{1,2}(?:BIS|TER|[A-Z])?|[A-Z]\d{1,2})$/; // A, 12, 2B, 1BIS, V1… (pas les aiguillages J0003B)
+  const tracks = ways.filter((w) => w.tags.railway === 'rail' && REF.test(String(w.tags['railway:track_ref'] || '').toUpperCase()) && !/^(yard|spur)$/.test(w.tags.service || ''))
+    .map((w) => ({ ref: String(w.tags['railway:track_ref']).toUpperCase(), pts: w.geometry.map((n) => [n.lon, n.lat]) }));
+  const near = (pts, c) => Math.min(...pts.map((p) => dist(p, c)));
+  const out = {};
+  let nSt = 0, nV = 0;
+  const inZone = Object.entries(stations).filter(([, [, lon, lat]]) => lat > 48.1 && lat < 49.25 && lon > 1.4 && lon < 3.6);
+  // une voie appartient à la gare la plus proche (Paris Est et Paris Nord à 470 m)
+  const closest = (pts) => { let best = null; for (const [u, [, lo, la]] of inZone) { const d = near(pts, [lo, la]); if (!best || d < best.d) best = { u, d }; } return best?.u; };
+  for (const [uic, [, lon, lat]] of inZone) {
+    const c = [lon, lat];
+    const byRef = new Map();
+    for (const t of tracks) {
+      if (near(t.pts, c) > 700 || closest(t.pts) !== uic) continue;
+      if (!byRef.has(t.ref)) byRef.set(t.ref, []);
+      byRef.get(t.ref).push(t.pts);
+    }
+    const voies = {};
+    for (const [ref, list] of byRef) {
+      // morceaux raccordés bout à bout (même nœud OSM) : le groupe le plus proche de la gare
+      const key = (p) => p[0].toFixed(7) + ',' + p[1].toFixed(7);
+      const parent = list.map((_, i) => i), find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+      const ends = new Map();
+      list.forEach((pts, i) => { for (const p of [pts[0], pts[pts.length - 1]]) { const k = key(p); if (ends.has(k)) parent[find(i)] = find(ends.get(k)); else ends.set(k, i); } });
+      const groups = new Map();
+      list.forEach((pts, i) => { const r = find(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(pts); });
+      let best = null;
+      for (const g of groups.values()) { const d = Math.min(...g.map((pts) => near(pts, c))); if (!best || d < best.d) best = { d, g }; }
+      if (best.d > 450) continue;
+      // chaînage des morceaux en une polyligne (le plus long chemin bout à bout)
+      let line = [...best.g[0]];
+      const rest = best.g.slice(1);
+      for (let changed = true; changed && rest.length;) {
+        changed = false;
+        for (let i = 0; i < rest.length; i++) {
+          const q = rest[i], a = line[0], b = line[line.length - 1];
+          if (key(q[0]) === key(b)) line = [...line, ...q.slice(1)];
+          else if (key(q[q.length - 1]) === key(b)) line = [...line, ...[...q].reverse().slice(1)];
+          else if (key(q[q.length - 1]) === key(a)) line = [...q, ...line.slice(1)];
+          else if (key(q[0]) === key(a)) line = [...[...q].reverse(), ...line.slice(1)];
+          else continue;
+          rest.splice(i, 1); changed = true; break;
+        }
+      }
+      // limitée à 1,5 km autour de la gare
+      const keep = line.filter((p) => dist(p, c) <= 1500);
+      if (keep.length < 2) continue;
+      let len = 0; for (let i = 1; i < keep.length; i++) len += dist(keep[i - 1], keep[i]);
+      if (len < 150) continue; // bout de voie : pas une voie à quai
+      voies[ref] = encodePolyline(simplify(keep, 1));
+      // « 1BIS » s'annonce aussi « 1B »
+      const alias = ref.replace(/BIS$/, 'B');
+      if (alias !== ref && !byRef.has(alias)) voies[alias] = voies[ref];
+      nV++;
+    }
+    if (Object.keys(voies).length) { out[uic] = voies; nSt++; }
+  }
+  fs.writeFileSync(VOIES_OUT, JSON.stringify(out));
+  console.log(`Voies à quai (grandes lignes) : ${nV} voies dans ${nSt} gares → public/data/voies.json`);
 }
 
 /**
@@ -308,10 +381,15 @@ function unifyLegs(data, ctx, platforms = [], ways = null) {
   for (const g of chosen.values()) { const r = railSmooth(g.pts, net.lines[g.line]?.mode === 'metro' ? 60 : 150); if (r.changed) { g.pts = r.pts; smoothed++; } }
   console.log(`Lissage : ${smoothed} tronçons sans décrochement ni courbe impossible`);
   straightenStations(chosen, anchors, net);
+  const reclosed = closeStationGaps(chosen, anchors);
+  if (reclosed) console.log(`Raccord en gare : ${reclosed} écarts refermés après redressement des quais`);
   // longueur des quais réels (m), pour les stations en 3D
   data.platforms = Object.fromEntries([...anchors].map(([k, pl]) => [k, Math.round(pl.len)]));
   try { fs.writeFileSync(path.join(ROOT, '.cache', 'osm', 'anchors.json'), JSON.stringify(Object.fromEntries([...anchors].map(([k, pl]) => [k, pl.c])))); } catch { /* contrôle seulement */ }
   const express = expressLegs(chosen, data, net);
+  // les directs recalés ne partent plus d'un autre quai : dernière passe de raccord en gare
+  const closedLate = closeStationGaps(chosen, anchors);
+  if (closedLate) console.log(`Raccord en gare : ${closedLate} écarts refermés après les directs`);
   for (const g of chosen.values()) {
     const idx = addShape(g.pts);
     for (const c of g.list) (data.patterns[c.pi].fix ||= {})[c.k] = c.a === g.a ? idx : -idx - 1;
@@ -491,6 +569,27 @@ function snapStations(chosen, ctx, stations, anchors = new Map()) {
     });
     slid++;
   }
+  const closed = closeStationGaps(chosen, anchors);
+  console.log(`Raccord en gare : ${closed} écarts entre tronçons refermés`);
+  console.log(`Raccord en gare : ${snapped} arrêts sur la voie réelle (${moved} extrémités de tronçon déplacées, ${slid} arrêts glissés jusqu'au milieu de leur quai)`);
+}
+
+/**
+ * Tronçons d'une ligne qui n'arrivent pas au même point d'une gare : reliés en un point
+ * d'arrêt commun. Appelé au raccord en gare, puis de nouveau après le redressement des
+ * quais (qui pouvait rouvrir un écart : RER D à Gare de Lyon, 123 m). Renvoie le nombre
+ * d'écarts refermés.
+ */
+function closeStationGaps(chosen, anchors = new Map()) {
+  const byStation = new Map();
+  for (const g of chosen.values()) {
+    if (g.a === g.b) continue;
+    for (const [st, atStart] of [[g.a, true], [g.b, false]]) {
+      const k = g.line + '|' + st;
+      if (!byStation.has(k)) byStation.set(k, []);
+      byStation.get(k).push({ g, atStart });
+    }
+  }
   // Tronçons qui n'arrivent pas au même point (jusqu'à 250 m d'écart, ex. ligne 14 à
   // Bercy, ligne 1 à Hôtel de Ville) : ils sont reliés en un point d'arrêt commun, sur la
   // ligne qui joint leurs extrémités, au plus près du quai réel (ou au milieu).
@@ -551,8 +650,7 @@ function snapStations(chosen, ctx, stations, anchors = new Map()) {
     });
     closed++;
   }
-  console.log(`Raccord en gare : ${closed} écarts entre tronçons refermés`);
-  console.log(`Raccord en gare : ${snapped} arrêts sur la voie réelle (${moved} extrémités de tronçon déplacées, ${slid} arrêts glissés jusqu'au milieu de leur quai)`);
+  return closed;
 }
 
 /**
@@ -1353,6 +1451,12 @@ function elevation(data, ways) {
   }
   // dernier mot aux raccords (une correction peut en décaler un voisin sur un tronçon court)
   for (let it = 0; it < 10; it++) { sharedTracks(prof, lineOf); const n = enforceJunctions(prof, J); if (!n) break; }
+  // garantie finale : les raccords seuls, jusqu'à ce qu'il n'en reste aucun à corriger
+  // (voies communes et raccords peuvent se renvoyer la balle : RER A à Cergy-Préfecture,
+  // marche de 12 m avec les données OSM d'un soir)
+  let left = 0;
+  for (let it = 0; it < 30; it++) { left = enforceJunctions(prof, J); if (!left) break; }
+  if (left) console.warn(`⚠  Raccords : ${left} encore à des hauteurs différentes`);
   console.log(`Croisements : ${sep} corrections d'écart vertical entre lignes ; ${rejoined} raccords et ${shared} voies communes remis à la même hauteur`);
 
   // 3) simplification 3D et enregistrement

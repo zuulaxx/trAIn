@@ -649,19 +649,26 @@ button { font: inherit; color: inherit; cursor: pointer; -webkit-user-select: no
 }
 @keyframes loc-wait { from { opacity: .35; transform: translateX(-1px) scale(.9); } to { opacity: 1; transform: translateX(-1px) scale(1.05); } }
 
-.me { position: relative; width: 0; height: 0; pointer-events: none; }
+.me { position: relative; width: 0; height: 0; pointer-events: none; --me: #0a66e0; --cw: 60deg; }
 .me > span { position: absolute; left: 0; top: 0; border-radius: 50%; transform: translate(-50%, -50%); }
-.me-acc { width: calc(var(--acc, 0px) * 2); height: calc(var(--acc, 0px) * 2); background: rgba(10, 102, 224, .13); border: 1px solid rgba(10, 102, 224, .35); }
-.me-dot { width: 18px; height: 18px; background: #0a66e0; border: 3px solid #fff; box-shadow: 0 1px 6px rgba(0, 0, 0, .35); }
-.me-dot::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 2px solid #0a66e0; animation: me-pulse 2s ease-out infinite; }
-.me-hd { display: none; width: 0; height: 0; transform: translate(-50%, -100%) !important; border-radius: 0 !important;
-  border-left: 11px solid transparent; border-right: 11px solid transparent; border-bottom: 26px solid rgba(10, 102, 224, .45);
-  top: -4px !important; filter: blur(.5px); }
+/* cercle de précision : zone où l'on se trouve (rayon = précision du GPS) */
+.me-acc { width: calc(var(--acc, 0px) * 2); height: calc(var(--acc, 0px) * 2); background: rgba(10, 102, 224, .14); border: 1px solid rgba(10, 102, 224, .4); transition: width .4s, height .4s; }
+.me-dot { width: 18px; height: 18px; background: var(--me); border: 3px solid #fff; box-shadow: 0 1px 6px rgba(0, 0, 0, .35); }
+.me-dot::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 2px solid var(--me); animation: me-pulse 2s ease-out infinite; }
+/* cône de direction (comme Google Maps / Plans) : faisceau dégradé, pointe sur le point */
+.me-hd { display: none; width: 120px; height: 120px; border-radius: 0 !important; transform: translate(-50%, -100%) !important;
+  background: conic-gradient(from calc(var(--cw) / -2) at 50% 100%, rgba(10, 102, 224, .55) 0deg, rgba(10, 102, 224, .55) var(--cw), transparent var(--cw));
+  -webkit-mask-image: radial-gradient(circle at 50% 100%, #000 8%, rgba(0, 0, 0, .55) 30%, transparent 62%);
+  mask-image: radial-gradient(circle at 50% 100%, #000 8%, rgba(0, 0, 0, .55) 30%, transparent 62%); }
 .me.hd .me-hd { display: block; }
+/* position imprécise (Wi-Fi, intérieur) : cercle plus clair, point plus pâle */
+.me.weak { --me: #4a8fe8; }
+.me.weak .me-acc { background: rgba(10, 102, 224, .08); border: 1px dashed rgba(10, 102, 224, .35); }
+.me.weak .me-hd { opacity: .7; }
 .me.est .me-dot { background: #8a93a3; }
 .me.est .me-dot::after { border-color: #8a93a3; }
 .me.stale .me-dot { background: #8a93a3; }
-.me.stale .me-dot::after, .me.est .me-acc { display: none; }
+.me.stale .me-dot::after, .me.est .me-acc, .me.stale .me-hd, .me.est .me-hd { display: none; }
 @keyframes me-pulse { from { transform: scale(1); opacity: .8; } to { transform: scale(2.6); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .me-dot::after, .tool.locate[data-state="wait"] svg { animation: none; } }
 

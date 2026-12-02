@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseSiri, prepareTimetable, buildPayload, serviceOrigin, parisDate } from '../src/core/sncf.mjs';
-import { Mainline, motion, brandOf, stockOf, coherentTimes, dejog } from '../public/js/mainline.js';
+import { Mainline, motion, brandOf, stockOf, coherentTimes, dejog, joinVoie } from '../public/js/mainline.js';
 
 const call = (kind, uic, name, f) => `<${kind}Call><StopPointRef>FR:ScheduledStopPoint::${uic}</StopPointRef><StopPointName>${name}</StopPointName>${f}</${kind}Call>`;
 const siri = (journeys) => `<?xml version="1.0"?><Siri><ServiceDelivery><ResponseTimestamp>2026-12-01T12:00:00Z</ResponseTimestamp><EstimatedTimetableDelivery>${journeys.join('')}</EstimatedTimetableDelivery></ServiceDelivery></Siri>`;
@@ -219,4 +219,20 @@ test('tracé : crochet de raccord en gare retiré (train à quai plié en équer
   // une vraie courbe (virage continu) est gardée
   const curve = [[2.30, 48.80], [2.31, 48.801], [2.32, 48.803], [2.33, 48.806], [2.34, 48.81]];
   assert.equal(dejog(curve, [1, 1, 1, 1]).pts.length, curve.length);
+});
+
+test('voie à quai : le train part de sa voie puis rejoint son trajet', () => {
+  const at = (dx, dy) => [2.38 + dx / (111320 * Math.cos((48.84 * Math.PI) / 180)), 48.84 + dy / 111320];
+  const leg = [at(0, 0), at(500, 0), at(1500, 0), at(3000, 0)]; // trajet depuis le point de la gare
+  const voie = [at(-50, 30), at(300, 30), at(600, 5)];         // voie S, 30 m à côté, qui rejoint le trajet
+  const r = joinVoie(leg, [1, 1, 1], voie, at(0, 20), false);
+  assert.ok(r, 'raccordée');
+  assert.deepEqual(r.pts[0], voie[0]);                         // départ sur la voie (au plus près de la gare)
+  assert.deepEqual(r.pts[r.pts.length - 1], leg[leg.length - 1]);
+  assert.equal(r.w.length, r.pts.length - 1);
+  // arrivée : même voie, en sens inverse
+  const back = joinVoie([...leg].reverse(), [1, 1, 1], voie, at(0, 20), true);
+  assert.deepEqual(back.pts[back.pts.length - 1], voie[0]);
+  // voie trop loin du trajet : rien
+  assert.equal(joinVoie(leg, [1, 1, 1], voie.map(([x, y]) => [x, y + 0.01]), at(0, 20), false), null);
 });
