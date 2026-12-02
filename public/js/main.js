@@ -1,7 +1,7 @@
 import { Network, distance } from './network.js';
 import { LiveState, STATUS } from './live.js';
 import { vehicleIcon, arrowIcon, badgeHTML, tagIcon, glIcon, glBadgeHTML } from './icons.js';
-import { TrainLayer, footprint, visualLengths } from './models.js';
+import { TrainLayer, footprint, visualLengths, verticalScale, shownZ } from './models.js';
 import { railOffsetExpr, RAIL_PX } from './tracks.js';
 import { Mainline, CATS, BRANDS } from './mainline.js';
 import { MainlineLayer, glFootprint, consistSVG } from './mainline-models.js';
@@ -146,18 +146,23 @@ const glTitle = (tr) => {
   return (tr.cat === 'ter' ? (brand.startsWith('TER') ? brand : `TER ${brand}`.trim()) : CATS[tr.cat].label) + ' ' + tr.num;
 };
 
-/** Découpe un tracé en portions au sol / hors sol (|altitude| ≥ 1,5 m). */
+/**
+ * Découpe un tracé en portions au sol / hors sol. Même règle que les voies en relief
+ * (depth.js, TrackDepth.runs) : un tronçon est en relief dès qu'un de ses bouts est à plus
+ * de 0,3 m du sol. Ainsi, en vue 3D, aucun tronçon n'est dessiné à la fois au sol et en
+ * relief (deux tracés légèrement décalés qui se croisaient), ni oublié.
+ */
 function splitByDepth(pts, z) {
   if (!z) return [{ coords: pts, deep: false }];
   const out = [];
   let cur = null;
-  for (let i = 0; i < pts.length; i++) {
-    const deep = Math.abs(z[i]) >= 1.5;
-    if (cur && cur.deep === deep) { cur.coords.push(pts[i]); continue; }
-    if (cur) { cur.coords.push(pts[i]); out.push(cur); } // sommet commun : pas de trou
-    cur = { deep, coords: [pts[i]] };
+  for (let i = 0; i < pts.length - 1; i++) {
+    const deep = Math.abs(z[i]) > 0.3 || Math.abs(z[i + 1]) > 0.3;
+    if (cur && cur.deep === deep) { cur.coords.push(pts[i + 1]); continue; }
+    if (cur) out.push(cur);
+    cur = { deep, coords: [pts[i], pts[i + 1]] }; // sommet commun : pas de trou
   }
-  if (cur && cur.coords.length > 1) out.push(cur);
+  if (cur) out.push(cur);
   return out;
 }
 
@@ -190,11 +195,19 @@ function addNetworkLayers() {
   // Largeur d'une voie : plus étroite que l'écart entre les deux voies pour qu'on
   // les distingue (liseré blanc entre elles), puis grandit avec la carte.
   const byMode = (m, r) => ['case', ['==', ['get', 'mode'], 'metro'], m, r];
+  // En vue 3D, la largeur suit la carte (même taille sur le terrain à tous les zooms, comme
+  // les rames et l'écart entre les voies) dès qu'elle dépasse la largeur du plan du réseau.
   const grow = Math.pow(2, 22 - 17.13);
-  const width = (add) => ['interpolate', ['exponential', 2], ['zoom'],
-    9, byMode(1.6 + add * 0.5, 2.4 + add * 0.5), 12, byMode(3.6 + add, 4.8 + add),
-    14.5, byMode(RAIL_PX.metro * 1.2 + add, RAIL_PX.rer * 1.2 + add), 17.13, byMode(RAIL_PX.metro * 1.2 + add, RAIL_PX.rer * 1.2 + add),
-    22, byMode((RAIL_PX.metro * 1.2 + add) * grow, (RAIL_PX.rer * 1.2 + add) * grow)];
+  const W17 = (add) => [RAIL_PX.metro * 1.2 + add, RAIL_PX.rer * 1.2 + add];
+  const zFrom = (w17, w12) => 17.13 - Math.log2(w17 / w12); // zoom où la largeur à l'échelle rejoint celle du plan
+  const width = (add) => {
+    const [m17, r17] = W17(add), m12 = 3.6 + add, r12 = 4.8 + add;
+    const z = Math.min(zFrom(m17, m12), zFrom(r17, r12));
+    return ['interpolate', ['exponential', 2], ['zoom'],
+      9, byMode(1.6 + add * 0.5, 2.4 + add * 0.5), 12, byMode(m12, r12),
+      z, byMode(m17 * Math.pow(2, z - 17.13), r17 * Math.pow(2, z - 17.13)),
+      22, byMode(m17 * grow, r17 * grow)];
+  };
   const offset = railOffsetExpr();
   map.addLayer({ id: 'lines-casing', type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'sort'] }, paint: { 'line-color': '#ffffff', 'line-width': width(3), 'line-offset': offset, 'line-opacity': lineOpacity(0.9) } });
   map.addLayer({ id: 'lines', type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'sort'] }, paint: { 'line-color': ['get', 'color'], 'line-width': width(0), 'line-offset': offset } });
@@ -358,6 +371,20 @@ function certainRadius(s, kind) {
   return Math.round(Math.max(min, Math.min(max, r)));
 }
 
+/**
+ * Point au sol que l'on voit au même endroit de l'écran qu'un point en altitude : une
+ * rame souterraine est dessinée plus bas quand la carte est inclinée, son étiquette et
+ * sa zone de clic (couches MapLibre, au sol) sont placées là où on la voit.
+ */
+function screenGround(M, ll, alt) {
+  const m = maplibregl.MercatorCoordinate.fromLngLat(ll, alt);
+  const x = M[0] * m.x + M[4] * m.y + M[8] * m.z + M[12], y = M[1] * m.x + M[5] * m.y + M[9] * m.z + M[13], w = M[3] * m.x + M[7] * m.y + M[11] * m.z + M[15];
+  if (w <= 1e-9) return ll;
+  const t = map.transform;
+  const g = map.unproject([((x / w + 1) / 2) * t.width, ((1 - y / w) / 2) * t.height]);
+  return Number.isFinite(g.lng) ? [g.lng, g.lat] : ll;
+}
+
 let lastUpdate = 0;
 function updateVehicles(force = false) {
   if (!live || !map.getSource('vehicles')) return;
@@ -373,8 +400,10 @@ function updateVehicles(force = false) {
   const trains3d = [];
   let selPos = null;
   // zone visible (élargie) : on ne construit les maquettes que là où on regarde
-  let bounds = null;
+  let bounds = null, M = null;
+  const vz = verticalScale(zoom);
   if (models) {
+    M = map.transform.customLayerMatrix();
     const b = map.getBounds();
     const dx = (b.getEast() - b.getWest()) * 0.25, dy = (b.getNorth() - b.getSouth()) * 0.25;
     bounds = [b.getWest() - dx, b.getSouth() - dy, b.getEast() + dx, b.getNorth() + dy];
@@ -394,9 +423,10 @@ function updateVehicles(force = false) {
     const halo = isSel ? 'sel' : s.stopped ? 'stop' : s.delay >= 120 ? 'delay' : '';
     const props = { id: j.id, line: j.line, mode: line.mode };
     const inView = models && s.lon > bounds[0] && s.lon < bounds[2] && s.lat > bounds[1] && s.lat < bounds[3];
-    // rames souterraines ou sur viaduc : dessinées au-dessus de leur position sur la carte
-    // (cf. anchor.js), étiquette et zone de clic restent donc à leur position réelle
-    s.view = [s.lon, s.lat];
+    // rame en souterrain ou sur viaduc (vue 3D) : étiquette et clic là où elle est dessinée
+    const alt = inView ? shownZ(net.elevAt(j.line, s.lon, s.lat), vz) : 0;
+    const lift = Math.abs(alt) > 0.5 ? (ll) => screenGround(M, ll, alt) : null;
+    s.view = lift ? lift([s.lon, s.lat]) : [s.lon, s.lat];
     if (isAb) loc.trainPos = s.view;
     features.push({
       type: 'Feature',
@@ -411,7 +441,7 @@ function updateVehicles(force = false) {
     if (inView && (!highlight || j.line === highlight)) {
       trains3d.push({ s, line, selected: isSel });
       const fp = footprint(s, line, zoom);
-      hits.push({ type: 'Feature', properties: props, geometry: { type: 'Polygon', coordinates: [fp] } });
+      hits.push({ type: 'Feature', properties: props, geometry: { type: 'Polygon', coordinates: [lift ? fp.map(lift) : fp] } });
     }
   }
   // Grandes lignes

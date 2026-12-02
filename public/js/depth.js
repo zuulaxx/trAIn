@@ -14,14 +14,12 @@
  * proportions restent justes : deux lignes séparées de 7 m ne se touchent pas.
  */
 import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
-import { RAIL_PX } from './tracks.js';
+import { RAIL_PX, railScale } from './tracks.js';
 import { StationLayer } from './stations3d.js';
-import { U_CAM, GLSL as ANCHOR_GLSL } from './anchor.js';
 
 /* global maplibregl */
 
 const VERT = `
-${ANCHOR_GLSL}
 attribute vec2 aN;      // normale (avec facteur d'onglet) dans le plan
 attribute vec3 aP;      // voie (-1 / +1), bord (-1 / +1), haut (1) ou sol (0)
 attribute float aZ;     // altitude réelle (m)
@@ -37,12 +35,11 @@ void main() {
   float off = aP.x * aPx * uK;
   float hw = (aPx * 0.6 + uExtra) * uK;
   vec2 xy = position.xy + aN * (off + aP.y * hw);
-  float z = aZ * uZ * aP.z;
+  // hauteur réelle au-dessus du sol (viaduc, comme les immeubles de la carte),
+  // profondeur exagérée de uZ sous le sol
+  float z = aZ * (aZ > 0.0 ? 1.0 : uZ) * aP.z;
   vColor = color; vT = aP.z; vZ = aZ;
-  // dessinée au-dessus de sa position sur la carte, à sa profondeur (cf. anchor.js)
-  vec4 w = modelMatrix * vec4(xy, z, 1.0);
-  w.xyz = anchorRay(w.xyz, w.z);
-  gl_Position = projectionMatrix * viewMatrix * w;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(xy, z, 1.0);
 }`;
 
 const FRAG_RAIL = `
@@ -54,6 +51,32 @@ void main() {
   gl_FragColor = vec4(mix(c, uTint, uTintAmt), uAlpha);
 }`;
 
+// Viaducs : tablier sous les voies et piliers jusqu'au sol, à la hauteur réelle.
+const VERT_STRUCT = `
+attribute vec2 aN;      // normale (avec onglet) dans le plan
+attribute vec2 aT;      // tangente
+attribute vec3 aS;      // travers (× aPx), long (× aPx), haut (1) ou sol (0)
+attribute float aZ;     // altitude de la voie (m)
+attribute float aDrop;  // sous le niveau de la voie (m), pour les sommets du haut
+attribute float aPx;    // demi-écart des voies en pixels
+attribute float aShade; // éclairage de la face
+uniform float uK;
+varying float vShade;
+void main() {
+  vec2 xy = position.xy + (aN * aS.x + aT * aS.y) * aPx * uK;
+  float z = max(0.0, aZ - aDrop) * aS.z;
+  vShade = aShade;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(xy, z, 1.0);
+}`;
+const FRAG_STRUCT = `
+uniform vec3 uColor;
+varying float vShade;
+void main() { gl_FragColor = vec4(uColor * vShade, 1.0); }`;
+const DECK = 1.8;   // demi-largeur du tablier (× demi-écart des voies)
+const THICK = 1.4;  // épaisseur du tablier (m)
+const PIER = 0.42;  // demi-côté des piliers (× demi-écart des voies)
+const PIER_EVERY = 28; // m entre deux piliers
+const EMBANK = 4.5;   // m : plus bas, la voie repose sur un remblai (murs jusqu'au sol), pas sur des piliers
 
 export class TrackDepth {
   /**
@@ -66,14 +89,16 @@ export class TrackDepth {
     // origine fixe (Paris) : géométrie en unités ≈ mètres, précision du float32 suffisante
     this.O = maplibregl.MercatorCoordinate.fromLngLat([2.3488, 48.8534], 0);
     this.K = 1 / this.O.meterInMercatorCoordinateUnits();
-    this.uniforms = { uK: { value: 1 }, uZ: { value: 1 }, uExtra: { value: 0 }, uCam: U_CAM };
+    this.uniforms = { uK: { value: 1 }, uZ: { value: 1 }, uExtra: { value: 0 } };
     const common = { vertexShader: VERT, side: THREE.DoubleSide };
     this.matCasing = new THREE.ShaderMaterial({ ...common, fragmentShader: FRAG_RAIL, transparent: false, depthWrite: false,
       uniforms: { ...this.uniforms, uExtra: { value: 1.6 }, uTint: { value: new THREE.Color('#ffffff') }, uTintAmt: { value: 1 }, uAlpha: { value: 1 } } });
     this.matRail = new THREE.ShaderMaterial({ ...common, fragmentShader: FRAG_RAIL,
       uniforms: { ...this.uniforms, uTint: { value: new THREE.Color('#ffffff') }, uTintAmt: { value: 0 }, uAlpha: { value: 1 } } });
+    this.matStruct = new THREE.ShaderMaterial({ vertexShader: VERT_STRUCT, fragmentShader: FRAG_STRUCT, side: THREE.DoubleSide,
+      uniforms: { uK: this.uniforms.uK, uColor: { value: new THREE.Color().setStyle('#c9c2b6', THREE.LinearSRGBColorSpace) } } }); // pierre claire (le shader écrit en sRGB, comme les voies)
     // les uniformes partagés (uK, uZ) sont les mêmes objets dans les trois matériaux
-    for (const m of [this.matCasing, this.matRail]) { m.uniforms.uK = this.uniforms.uK; m.uniforms.uZ = this.uniforms.uZ; m.uniforms.uCam = U_CAM; }
+    for (const m of [this.matCasing, this.matRail]) { m.uniforms.uK = this.uniforms.uK; m.uniforms.uZ = this.uniforms.uZ; }
     this.byLine = new Map();
     for (const line of net.lineList) this.buildLine(line);
     // stations en 3D (quais, voûte…), reconstruites pour la zone visible
@@ -104,6 +129,9 @@ export class TrackDepth {
     const px = RAIL_PX[line.mode] ?? RAIL_PX.rer;
     const col = new THREE.Color().setStyle(line.color, THREE.LinearSRGBColorSpace); // couleur telle quelle (le shader écrit directement en sRGB)
     const R = { P: [], N: [], A: [], Z: [], X: [], C: [], I: [] }; // voies
+    const V = { P: [], N: [], T: [], S: [], Z: [], D: [], X: [], H: [], I: [] }; // viaducs
+    const vpush = (xy, n, t, sv, z, drop, shade) => { V.P.push(xy[0], xy[1], 0); V.N.push(n[0], n[1]); V.T.push(t[0], t[1]); V.S.push(...sv); V.Z.push(z); V.D.push(drop); V.X.push(px); V.H.push(shade); return V.P.length / 3 - 1; };
+    const vquad = (a, b, c, d) => V.I.push(a, b, c, a, c, d);
     const push = (B, xy, n, a, z) => { B.P.push(xy[0], xy[1], 0); B.N.push(n[0], n[1]); B.A.push(...a); B.Z.push(z); B.X.push(px); B.C.push(col.r, col.g, col.b); return B.P.length / 3 - 1; };
     for (const { pts, z } of this.net.lineGeometries3(line.id)) {
       if (!z) continue;
@@ -120,6 +148,7 @@ export class TrackDepth {
           const k = 1 / Math.max(0.5, n[0] * n1[0] + n[1] * n1[1]);
           return [n[0] * k, n[1] * k];
         });
+        if (Z.some((v) => v > 0.3)) this.viaduct(L, Z, N, vpush, vquad);
         // deux voies, chacune en ruban (2 bords)
         for (const side of [-1, 1]) {
           let prev = null;
@@ -133,6 +162,21 @@ export class TrackDepth {
       }
     }
     if (!R.I.length) return;
+    const set = [];
+    if (V.I.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(V.P, 3));
+      g.setAttribute('aN', new THREE.Float32BufferAttribute(V.N, 2));
+      g.setAttribute('aT', new THREE.Float32BufferAttribute(V.T, 2));
+      g.setAttribute('aS', new THREE.Float32BufferAttribute(V.S, 3));
+      g.setAttribute('aZ', new THREE.Float32BufferAttribute(V.Z, 1));
+      g.setAttribute('aDrop', new THREE.Float32BufferAttribute(V.D, 1));
+      g.setAttribute('aPx', new THREE.Float32BufferAttribute(V.X, 1));
+      g.setAttribute('aShade', new THREE.Float32BufferAttribute(V.H, 1));
+      g.setIndex(V.I);
+      const m = new THREE.Mesh(g, this.matStruct); m.renderOrder = -3;
+      set.push(m);
+    }
     const geo = (B) => {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute(B.P, 3));
@@ -148,9 +192,56 @@ export class TrackDepth {
     const casing = new THREE.Mesh(rails, this.matCasing); casing.renderOrder = -2;
     const rail = new THREE.Mesh(rails, this.matRail); rail.renderOrder = -1;
     // (plus de voile translucide entre la voie et le sol : la voie seule, à son niveau)
-    const set = [casing, rail];
+    set.push(casing, rail);
     for (const m of set) { m.frustumCulled = false; this.group.add(m); }
     this.byLine.set(line.id, { line, set });
+  }
+
+  /**
+   * Viaduc sous une portion en hauteur : tablier (rives et sous-face) le long des voies,
+   * piliers jusqu'au sol tous les PIER_EVERY m. Hauteur réelle (comme les immeubles).
+   */
+  viaduct(L, Z, N, vpush, vquad) {
+    const n = L.length;
+    const T = L.map((p, i) => norm([L[Math.min(n - 1, i + 1)][0] - L[Math.max(0, i - 1)][0], L[Math.min(n - 1, i + 1)][1] - L[Math.max(0, i - 1)][1]]));
+    // tablier : rives (de la voie à THICK m dessous) et sous-face, là où la voie est en
+    // l'air ; coupé là où elle passe sous le sol (rampe vers un tunnel : pas de dalle au
+    // sol au-dessus des voies souterraines)
+    const UP = 0.3;
+    for (let i = 0; i < n - 1; i++) {
+      const za = Z[i], zb = Z[i + 1];
+      if (za <= UP && zb <= UP) continue;
+      let A = { p: L[i], n: N[i], t: T[i], z: za }, B = { p: L[i + 1], n: N[i + 1], t: T[i + 1], z: zb };
+      if (za <= UP || zb <= UP) {
+        const f = (UP - za) / (zb - za);
+        const t = norm([L[i + 1][0] - L[i][0], L[i + 1][1] - L[i][1]]);
+        const X = { p: [L[i][0] + (L[i + 1][0] - L[i][0]) * f, L[i][1] + (L[i + 1][1] - L[i][1]) * f], n: [t[1], -t[0]], t, z: UP };
+        if (za <= UP) A = X; else B = X;
+      }
+      const v = (E, x, drop, sh) => vpush(E.p, E.n, E.t, [x, 0, 1], E.z, drop, sh);
+      // bas de la rive : sous le tablier, ou jusqu'au sol là où la voie est basse (remblai)
+      const low = (E) => (E.z < EMBANK ? E.z : THICK);
+      for (const x of [-DECK, DECK]) vquad(v(A, x, 0, 0.92), v(B, x, 0, 0.92), v(B, x, low(B), 0.92), v(A, x, low(A), 0.92));
+      vquad(v(A, -DECK, low(A), 0.7), v(B, -DECK, low(B), 0.7), v(B, DECK, low(B), 0.7), v(A, DECK, low(A), 0.7));
+    }
+    // piliers, espacés le long de la portion (m), là où le tablier passe assez haut
+    let s0 = 0, next = PIER_EVERY / 2;
+    for (let i = 0; i < n - 1; i++) {
+      const len = Math.hypot(L[i + 1][0] - L[i][0], L[i + 1][1] - L[i][1]);
+      const t = norm([L[i + 1][0] - L[i][0], L[i + 1][1] - L[i][1]]), nn = [t[1], -t[0]];
+      for (; next <= s0 + len; next += PIER_EVERY) {
+        const f = len ? (next - s0) / len : 0, z = Z[i] + (Z[i + 1] - Z[i]) * f;
+        if (z < EMBANK) continue; // remblai : pas de piliers
+        const c = [L[i][0] + (L[i + 1][0] - L[i][0]) * f, L[i][1] + (L[i + 1][1] - L[i][1]) * f];
+        const v = (x, y, top, sh) => vpush(c, nn, t, [x, y, top], z, THICK, sh);
+        const corners = [[-PIER, -PIER], [PIER, -PIER], [PIER, PIER], [-PIER, PIER]];
+        for (let k = 0; k < 4; k++) {
+          const [x0, y0] = corners[k], [x1, y1] = corners[(k + 1) % 4], sh = [0.8, 1, 0.75, 0.95][k];
+          vquad(v(x0, y0, 0, sh), v(x1, y1, 0, sh), v(x1, y1, 1, sh), v(x0, y0, 1, sh));
+        }
+      }
+      s0 += len;
+    }
   }
 
   /** Lignes affichées (filtres Métro / RER / Train, ligne mise en évidence). */
@@ -175,7 +266,7 @@ export class TrackDepth {
     this.group.position.set((this.O.x - o.x) / sc, -(this.O.y - o.y) / sc, 0);
     this.group.scale.set(sf / sc, sf / sc, 1);
     // pixels → unités de la géométrie, comme line-offset (cf. tracks.js : railPx)
-    const f = zoom <= 12 ? 0 : zoom < 14.5 ? (Math.pow(2, zoom - 12) - 1) / (Math.pow(2, 2.5) - 1) : zoom <= 17.13 ? 1 : Math.pow(2, Math.min(zoom, 22) - 17.13);
+    const f = railScale(zoom);
     this.uniforms.uK.value = f * this.K / (512 * Math.pow(2, zoom));
     this.uniforms.uZ.value = vz;
   }

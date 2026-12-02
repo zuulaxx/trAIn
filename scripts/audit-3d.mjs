@@ -1,0 +1,187 @@
+#!/usr/bin/env node
+/**
+ * Contrôle du relief 3D : chaque voie et chaque station est-elle à la bonne hauteur ?
+ *
+ *   node scripts/audit-3d.mjs           (après npm run build:data, cache OSM présent)
+ *
+ * Pour chaque ligne, le tracé (un point tous les 10 m) est comparé aux voies
+ * OpenStreetMap de la même ligne (même direction, à moins de 15 m) :
+ *  - portion en l'air (> 1 m) sans pont ni viaduc OSM : la voie flotterait ;
+ *  - portion souterraine (< −1 m) sans tunnel OSM ;
+ *  - viaduc OSM (≥ 80 m) mais tracé au sol, ou tunnel OSM mais tracé au sol ;
+ *  - stations : hauteur du quai comparée à celle de la voie, et stations aériennes
+ *    connues (métro parisien) au sol dans les données.
+ * Les rampes (pente de 4 % au plus) sont tolérées aux extrémités d'un pont ou d'un tunnel.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Network } from '../public/js/network.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const net = new Network(JSON.parse(fs.readFileSync(path.join(ROOT, 'public', 'data', 'network.json'), 'utf8')));
+const osmFile = path.join(ROOT, '.cache', 'osm', 'rails-all.json');
+if (!fs.existsSync(osmFile)) { console.error('Cache OSM absent : lancer npm run build:data'); process.exit(1); }
+const osm = JSON.parse(fs.readFileSync(osmFile, 'utf8'));
+
+const R = 6371008.8, rad = (d) => (d * Math.PI) / 180;
+const dist = (a, b) => { const x = rad(b[0] - a[0]) * Math.cos(rad((a[1] + b[1]) / 2)), y = rad(b[1] - a[1]); return Math.hypot(x, y) * R; };
+function segDist(p, a, b) {
+  const k = Math.cos(rad(p[1]));
+  const ax = a[0] * k, bx = b[0] * k, px = p[0] * k, dx = bx - ax, dy = b[1] - a[1], L = dx * dx + dy * dy;
+  const t = L ? Math.max(0, Math.min(1, ((px - ax) * dx + (p[1] - a[1]) * dy) / L)) : 0;
+  return dist(p, [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+}
+const num = (v) => { const n = parseFloat(String(v ?? '').split(';')[0]); return Number.isFinite(n) ? n : null; };
+
+/** Nature d'une voie OSM : viaduc, pont court, tunnel, tranchée couverte courte, sol. */
+function kindOf(t, len) {
+  const layer = num(t.layer);
+  const tunnel = (t.tunnel && t.tunnel !== 'no') || t.location === 'underground' || (num(t.level) ?? 0) < 0;
+  if (tunnel || (layer ?? 0) < 0) return tunnel && len < 50 && (layer ?? -1) >= -1 ? 'passage' : 'tunnel';
+  const bridge = t.bridge && t.bridge !== 'no';
+  if (bridge || (layer ?? 0) > 0) return len >= 80 ? 'viaduc' : 'pont';
+  if (t.embankment === 'yes') return 'remblai';
+  return 'sol';
+}
+
+// index des voies OSM (hors voies de service), par maille
+const C = 0.002;
+function index(ways) {
+  const g = new Map();
+  for (const w of ways) {
+    const pts = w.geometry.map((n) => [n.lon, n.lat]);
+    let len = 0; for (let i = 1; i < pts.length; i++) len += dist(pts[i - 1], pts[i]);
+    const kind = kindOf(w.tags, len);
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1], brg = Math.atan2(b[1] - a[1], (b[0] - a[0]) * Math.cos(rad(a[1])));
+      for (let x = Math.floor(Math.min(a[0], b[0]) / C); x <= Math.floor(Math.max(a[0], b[0]) / C); x++) for (let y = Math.floor(Math.min(a[1], b[1]) / C); y <= Math.floor(Math.max(a[1], b[1]) / C); y++) {
+        const k = x + ':' + y; if (!g.has(k)) g.set(k, []); g.get(k).push({ a, b, kind, brg, id: w.id });
+      }
+    }
+  }
+  return (p, brg) => {
+    let best = null; const cx = Math.floor(p[0] / C), cy = Math.floor(p[1] / C);
+    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const s of g.get(x + ':' + y) || []) {
+      let da = Math.abs(s.brg - brg) % Math.PI; if (da > Math.PI / 2) da = Math.PI - da;
+      if (da > 0.6) continue;
+      const d = segDist(p, s.a, s.b);
+      if (d <= 15 && (!best || d < best.d)) best = { d, kind: s.kind, id: s.id };
+    }
+    return best;
+  };
+}
+const main = osm.elements.filter((e) => e.type === 'way' && e.geometry && !/^(yard|siding|spur)$/.test(e.tags.service || ''));
+const railIdx = index(main.filter((w) => w.tags.railway !== 'subway'));
+const subAll = main.filter((w) => w.tags.railway === 'subway');
+const subIdx = index(subAll);
+const metroIdx = new Map();
+function finder(line) {
+  if (line.mode !== 'metro') return railIdx;
+  if (!metroIdx.has(line.id)) {
+    const name = String(line.name).toLowerCase();
+    const ws = subAll.filter((w) => String(w.tags.ref || '').toLowerCase().replace(/^m/, '').split(/[;,]/).includes(name));
+    const own = ws.length >= 3 ? index(ws) : null;
+    metroIdx.set(line.id, own ? (p, b) => own(p, b) ?? subIdx(p, b) : subIdx);
+  }
+  return metroIdx.get(line.id);
+}
+
+/** Points tous les 10 m d'une polyligne, avec altitude interpolée. */
+function resample(pts, z) {
+  const out = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const L = dist(pts[i], pts[i + 1]), n = Math.max(1, Math.ceil(L / 10));
+    for (let k = 0; k < n; k++) {
+      const t = k / n;
+      out.push({ p: [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t], z: z ? z[i] + (z[i + 1] - z[i]) * t : 0, brg: Math.atan2(pts[i + 1][1] - pts[i][1], (pts[i + 1][0] - pts[i][0]) * Math.cos(rad(pts[i][1]))) });
+    }
+  }
+  if (pts.length) out.push({ p: pts[pts.length - 1], z: z ? z[z.length - 1] : 0, brg: out.length ? out[out.length - 1].brg : 0 });
+  return out;
+}
+
+// Stations aériennes du métro parisien (sur viaduc), pour contrôle
+export const AERIAL = {
+  2: ['Barbès - Rochechouart', 'La Chapelle', 'Stalingrad', 'Jaurès'],
+  5: ["Gare d'Austerlitz"],
+  13: ['Malakoff - Rue Étienne Dolet'],
+  6: ['Passy', 'Bir-Hakeim', 'Dupleix', 'La Motte-Picquet - Grenelle', 'Cambronne', 'Sèvres-Lecourbe', 'Glacière', 'Corvisart', 'Nationale', 'Chevaleret', 'Quai de la Gare'],
+};
+
+const near = (v, z, ok) => v != null && ok.includes(v.kind);
+const report = [];
+let stations = 0;
+let totalM = 0, okM = 0;
+for (const line of net.lineList) {
+  const find = finder(line);
+  const issues = [];
+  const seen = new Set();
+  for (const { pts, z } of net.lineGeometries3(line.id)) {
+    const key = pts.map((p) => p[0].toFixed(4) + ',' + p[1].toFixed(4)).join(';');
+    if (seen.has(key)) continue; seen.add(key);
+    const S = resample(pts, z);
+    const o = S.map((s) => find(s.p, s.brg));
+    totalM += S.length * 10;
+    // classement de chaque point
+    const cls = S.map((s, i) => {
+      const k = o[i]?.kind;
+      if (s.z > 1) return near(o[i], s.z, ['viaduc', 'pont', 'remblai']) ? 'ok' : 'air';
+      if (s.z < -1) return near(o[i], s.z, ['tunnel', 'passage']) ? 'ok' : 'sous';
+      if (k === 'viaduc') return 'viaduc-au-sol';
+      if (k === 'tunnel') return 'tunnel-au-sol';
+      return 'ok';
+    });
+    // tolérance des rampes (pente de 4 % au plus, cf. fix-osm.mjs) : un défaut à moins
+    // d'une longueur de rampe (hauteur / 4 %, + 60 m) d'un ouvrage du bon type est une rampe
+    // d'accès (remblai avant un viaduc, descente dans un tunnel)
+    const has = (i, kinds) => { const R = Math.ceil((Math.abs(S[i].z) / 0.04 + 60) / 10); for (let j = Math.max(0, i - R); j <= Math.min(S.length - 1, i + R); j++) if (o[j] && kinds.includes(o[j].kind)) return true; return false; };
+    for (let i = 0; i < S.length; i++) {
+      if (cls[i] === 'air' && has(i, ['viaduc', 'pont'])) cls[i] = 'ok';
+      if (cls[i] === 'sous' && has(i, ['tunnel', 'passage'])) cls[i] = 'ok';
+      // pas de voie OSM retrouvée : on ne peut rien dire
+      if ((cls[i] === 'air' || cls[i] === 'sous') && !o[i]) cls[i] = 'inconnu';
+    }
+    for (let i = 0; i < S.length;) {
+      if (cls[i] === 'ok') { okM += 10; i++; continue; }
+      let j = i; while (j < S.length && cls[j] === cls[i]) j++;
+      const len = (j - i) * 10;
+      // ouvrage court dessiné au sol (pont sur une rue, passage sous une route) : la carte
+      // est plate, la voie au sol y est juste ; seuls les longs viaducs / tunnels comptent
+      const minLen = cls[i] === 'viaduc-au-sol' || cls[i] === 'tunnel-au-sol' ? 150 : 50;
+      if (len >= minLen && cls[i] !== 'inconnu') {
+        const zs = S.slice(i, j).map((s) => s.z);
+        issues.push({ type: cls[i], len, at: S[(i + j) >> 1].p, zmin: Math.min(...zs), zmax: Math.max(...zs) });
+      } else okM += len;
+      i = j;
+    }
+  }
+  // stations : hauteur de la voie là où le train s'arrête (pas au point GPS de la station,
+  // parfois à plus de 30 m de la voie)
+  const st = [];
+  const at = new Map();
+  for (const p of net.byLine[line.id] || []) for (let k = 0; k < p.st.length; k++) {
+    if (at.has(p.st[k])) continue;
+    const leg = k < p.st.length - 1 ? net.legPoints(p, k) : k > 0 ? net.legPoints(p, k - 1) : null;
+    if (!leg || !leg.length) continue;
+    const J = k < p.st.length - 1 ? leg[0] : leg[leg.length - 1];
+    at.set(p.st[k], net.elevAt(line.id, J[0], J[1]));
+  }
+  for (const [sid, zs] of at) {
+    const s = net.stations[sid];
+    const aerial = (AERIAL[line.name] || []).includes(s.name);
+    if (aerial && zs < 3) st.push(`${s.name} : station aérienne, voie à ${zs.toFixed(1)} m`);
+  }
+  stations += at.size;
+  report.push({ line, issues, st });
+}
+
+const label = { air: "en l'air sans pont OSM", sous: 'souterrain sans tunnel OSM', 'viaduc-au-sol': 'viaduc OSM, tracé au sol', 'tunnel-au-sol': 'tunnel OSM, tracé au sol' };
+let n = 0;
+for (const { line, issues, st } of report) {
+  if (!issues.length && !st.length) continue;
+  console.log(`\n${line.mode === 'metro' ? 'Métro' : line.mode === 'rer' ? 'RER' : 'Train'} ${line.name}`);
+  for (const x of issues.sort((a, b) => b.len - a.len)) { n++; console.log(`  ${label[x.type]} : ${x.len} m (${x.zmin.toFixed(1)} à ${x.zmax.toFixed(1)} m) vers ${x.at[1].toFixed(5)}, ${x.at[0].toFixed(5)}`); }
+  for (const s of st) { n++; console.log('  ' + s); }
+}
+console.log(`\n${n} défaut(s). Stations contrôlées : ${stations}. Tracés contrôlés : ${(totalM / 1000).toFixed(0)} km, ${(100 * okM / totalM).toFixed(1)} % conformes.`);

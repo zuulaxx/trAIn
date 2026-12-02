@@ -25,8 +25,7 @@
  * quai comme en réalité.
  */
 import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
-import { anchorMaterial } from './anchor.js';
-import { RAIL_PX } from './tracks.js';
+import { RAIL_PX, railScale } from './tracks.js';
 import { distance } from './network.js';
 import { segmentGrid, neighbours, fit } from './station-fit.js';
 
@@ -47,6 +46,7 @@ const COL = {
   floor: C('#3a3e45'), top: C('#cdc7bb'), edge: C('#f6f4ee'), face: C('#8d887e'), end: C('#a39e93'),
   vault: C('#f4f1e8', 0.3), crown: C('#fff6d5', 0.85), seat: C('#ec7a2b'),
   glass: C('#cfe2ee', 0.35), steel: C('#6f7782'), shelter: C('#d7dde3', 0.6),
+  pier: C('#b8b1a5'), beam: C('#9d968a'), soffit: C('#7f7a71'),
 };
 
 export class StationLayer {
@@ -59,9 +59,8 @@ export class StationLayer {
     this.depth = depth;
     this.group = new THREE.Group();
     depth.group.add(this.group);
-    // dessinées au-dessus de leur position sur la carte, à leur profondeur (cf. anchor.js)
-    this.solid = anchorMaterial(new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }), 'attribute');
-    this.glass = anchorMaterial(new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, depthWrite: false }), 'attribute');
+    this.solid = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
+    this.glass = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, depthWrite: false });
     this.textures = new Map();
     this.stops = this.collect();
     this.last = null;
@@ -112,7 +111,7 @@ export class StationLayer {
    * @param {number} vz    exagération des altitudes
    * @param {number} ul    exagération des longueurs des rames
    */
-  update(map, zoom, uw, vz, ul) {
+  update(map, zoom, uw, vz, ul, uh = uw) {
     const visible = zoom >= 15.3;
     this.group.visible = visible;
     if (!visible) return;
@@ -121,14 +120,14 @@ export class StationLayer {
     const L = this.last;
     if (L && Math.abs(L.zoom - zoom) < 0.15 && distance([c.lng, c.lat], L.c) < L.r * 0.4) return;
     this.last = { zoom, c: [c.lng, c.lat], r };
-    this.build([c.lng, c.lat], r, zoom, uw, vz, ul);
+    this.build([c.lng, c.lat], r, zoom, uw, vz, ul, uh);
   }
 
-  build(center, radius, zoom, uw, vz, ul) {
+  build(center, radius, zoom, uw, vz, ul, uh = uw) {
     for (const ch of [...this.group.children]) { this.group.remove(ch); ch.geometry.dispose(); if (ch.material.map) ch.material.dispose(); }
-    const dz = this.depth, f = zoom <= 12 ? 0 : zoom < 14.5 ? (Math.pow(2, zoom - 12) - 1) / (Math.pow(2, 2.5) - 1) : zoom <= 17.13 ? 1 : Math.pow(2, Math.min(zoom, 22) - 17.13);
+    const dz = this.depth, f = railScale(zoom);
     const pxR = (f * dz.K) / (512 * Math.pow(2, zoom)); // unités locales par pixel (line-offset)
-    const S = { P: [], C: [], I: [], Z: [], base: 0 }, G = { P: [], C: [], I: [], Z: [], base: 0 };
+    const S = { P: [], C: [], I: [] }, G = { P: [], C: [], I: [] };
     const plates = [];
     this.grid ||= segmentGrid(this.net);
     const shown = (l) => (!this.modes || this.modes.has(l.mode)) && (!this.highlight || this.highlight === l.id);
@@ -153,11 +152,10 @@ export class StationLayer {
         prof.push({ L, n: [t[1], -t[0]], z: this.net.elevAt(line.id, q.p[0], q.p[1]) });
       }
       const zMid = prof[prof.length >> 1].z;
-      S.base = G.base = zMid * vz; // niveau de la voie (ancrage au sol, cf. anchor.js)
-      const kind = zMid <= -3 ? 'under' : zMid >= 3 ? 'viaduct' : 'surface';
+      const kind = zMid <= -1.5 ? 'under' : zMid >= 1.5 ? 'viaduct' : 'surface'; // dès 1,5 m : posée sur sa structure, jamais dans le vide
       const off = (RAIL_PX[line.mode] ?? RAIL_PX.rer) * pxR;
       const m0 = off + (d.halfW + d.gap) * uw, m1 = m0 + d.plat * uw, mw = m1 + 0.35 * uw;
-      const fz = fit(stop.nb, sa, sb, { m0, m1, mw, vault: d.vault, h: d.h }, zMid, uw, vz);
+      const fz = fit(stop.nb, sa, sb, { m0, m1, mw, vault: d.vault, h: d.h }, zMid, uw, vz, uh);
       // voies communes ou très proches (RER B et D…) : une seule station, celle de la
       // première ligne construite ici, qui englobe les voies des autres
       // (ou déjà englobée par la station d'une autre ligne)
@@ -166,8 +164,10 @@ export class StationLayer {
       for (const l of [line.id, ...fz.merged]) { if (!drawn.has(l)) drawn.set(l, []); drawn.get(l).push(stop.J); }
       const W = (side) => fz.side[side]; // { m0, m1, mw } de ce côté
       const hasPlat = (side) => W(side).m1 - W(side).m0 >= 0.6 * uw;
-      // point d'un profil : côté (±1), distance latérale, hauteur réelle (× uw)
-      const P = (i, side, lat, h) => { const p = prof[i]; return [p.L[0] + p.n[0] * side * lat, p.L[1] + p.n[1] * side * lat, p.z * vz + h * uw]; };
+      // point d'un profil : côté (±1), distance latérale, hauteur réelle (× uh : hauteurs
+      // limitées pour tenir à la profondeur réelle de la voie)
+      const zs = (z) => (z > 0 ? z : z * vz); // hauteur réelle au-dessus du sol, profondeur exagérée (cf. models.js shownZ)
+      const P = (i, side, lat, h) => { const p = prof[i]; return [p.L[0] + p.n[0] * side * lat, p.L[1] + p.n[1] * side * lat, zs(p.z) + h * uh]; };
       const strip = (B, a, b, col) => { // bande le long du quai entre deux lignes de profil a(i), b(i)
         for (let i = 0; i < N; i++) quad(B, a(i), a(i + 1), b(i + 1), b(i), col);
       };
@@ -193,17 +193,36 @@ export class StationLayer {
           const STEPS = 16, c = (mwR - mwL) / 2, r = (mwR + mwL) / 2;
           for (let j = 0; j < STEPS; j++) {
             const a0 = (Math.PI * j) / STEPS, a1 = (Math.PI * (j + 1)) / STEPS;
-            const pt = (i, a) => { const p = prof[i], lat = c + Math.cos(a) * r, h = d.h + (vault - d.h) * Math.pow(Math.sin(a), 0.6); return [p.L[0] + p.n[0] * lat, p.L[1] + p.n[1] * lat, p.z * vz + h * uw]; };
+            const pt = (i, a) => { const p = prof[i], lat = c + Math.cos(a) * r, h = d.h + (vault - d.h) * Math.pow(Math.sin(a), 0.6); return [p.L[0] + p.n[0] * lat, p.L[1] + p.n[1] * lat, zs(p.z) + h * uh]; };
             const crown = j === STEPS / 2 - 1 || j === STEPS / 2;
             for (let i = 0; i < N; i++) quad(G, pt(i, a0), pt(i + 1, a0), pt(i + 1, a1), pt(i, a1), crown ? COL.crown : COL.vault);
           }
           // plaques au nom de la station sur les piédroits, tous les ≈ 30 m réels
           if (vault >= d.h + 2.8) {
             const pe = Math.max(1, Math.round(30 / ((sb - sa) / N / scale)));
-            for (let i = Math.max(1, pe >> 1); i < N; i += pe) for (const side of [-1, 1]) if (hasPlat(side) && !W(side).limited) plates.push({ name: this.net.stations[stop.st].name, i, side, P, prof, mw: W(side).mw, d, uw, vz, base: zMid * vz });
+            for (let i = Math.max(1, pe >> 1); i < N; i += pe) for (const side of [-1, 1]) if (hasPlat(side) && !W(side).limited) plates.push({ name: this.net.stations[stop.st].name, i, side, P, prof, mw: W(side).mw, d, uw, uh, vz });
           }
         }
       } else {
+        if (kind === 'viaduct') {
+          // station aérienne posée sur sa structure : dalle sous les quais, poutre de rive
+          // et piliers jusqu'au sol (hauteur réelle, comme les immeubles de la carte)
+          const ground = (i) => -zs(prof[i].z) / uh; // le sol, en unités de hauteur de la station
+          const edge = (side) => (hasPlat(side) ? W(side).m1 : W(side).m0);
+          const T = 0.7; // épaisseur de la dalle (× uh)
+          strip(S, (i) => P(i, -1, edge(-1), -T), (i) => P(i, 1, edge(1), -T), COL.soffit);
+          for (const side of [-1, 1]) {
+            strip(S, (i) => P(i, side, edge(side), -T), (i) => P(i, side, edge(side), hasPlat(side) ? 0 : d.h), COL.beam);
+            quad(S, P(0, side, 0, -T), P(0, side, edge(side), -T), P(0, side, edge(side), 0), P(0, side, 0, 0), COL.beam);
+            quad(S, P(N, side, 0, -T), P(N, side, edge(side), -T), P(N, side, edge(side), 0), P(N, side, 0, 0), COL.beam);
+            // piliers sous la rive, tous les ≈ 15 m réels et aux extrémités
+            const every = Math.max(1, Math.round(15 / ((sb - sa) / N / scale)));
+            for (let i = 0; i <= N; i += every) {
+              const ii = Math.min(i, N - 1), e = edge(side), g = ground(ii);
+              if (g < -T - 0.2) box(S, P, ii, side, e - 0.9 * uw, e - 0.2 * uw, g, -T, COL.pier);
+            }
+          }
+        }
         // marquise vitrée (viaduc) ou abris (surface) au-dessus des quais
         const roof = kind === 'viaduct' ? 4.2 : 3.2;
         const span = kind === 'viaduct' ? [0, N] : [Math.floor(N * 0.3), Math.ceil(N * 0.7)];
@@ -225,7 +244,6 @@ export class StationLayer {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(B.P, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(B.C, 4));
-    g.setAttribute('aBase', new THREE.Float32BufferAttribute(B.Z, 1));
     g.setIndex(B.I);
     const m = new THREE.Mesh(g, mat);
     m.frustumCulled = false; m.renderOrder = order;
@@ -233,16 +251,15 @@ export class StationLayer {
   }
 
   /** Plaque émaillée bleue au nom de la station (comme sur les quais du métro). */
-  plate({ name, i, side, prof, mw, d, uw, vz, base }) {
+  plate({ name, i, side, prof, mw, d, uw, uh, vz }) {
     const p = prof[i], q = prof[Math.min(prof.length - 1, i + 1)], o = prof[Math.max(0, i - 1)];
     const t = norm([q.L[0] - o.L[0], q.L[1] - o.L[1]]);
-    const w = 4.2 * uw, h = 0.9 * uw, lat = mw - 0.05 * uw, z = p.z * vz + (d.h + 1.7) * uw;
+    const w = 4.2 * uw, h = 0.9 * uh, lat = mw - 0.05 * uw, z = (p.z > 0 ? p.z : p.z * vz) + (d.h + 1.7) * uh;
     const cx = p.L[0] + p.n[0] * side * lat, cy = p.L[1] + p.n[1] * side * lat;
     const geo = new THREE.PlaneGeometry(w, h);
-    geo.setAttribute('aBase', new THREE.Float32BufferAttribute(new Array(geo.attributes.position.count).fill(base), 1));
     let tex = this.textures.get(name);
     if (!tex) { tex = plateTexture(name); this.textures.set(name, tex); }
-    const mesh = new THREE.Mesh(geo, anchorMaterial(new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide }), 'attribute'));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide }));
     // plan vertical, parallèle à la voie, face aux quais
     mesh.position.set(cx, cy, z);
     const ang = Math.atan2(t[1], t[0]);
@@ -274,7 +291,6 @@ function plateTexture(name) {
 function quad(B, a, b, c, d, col) {
   const i = B.P.length / 3;
   B.P.push(...a, ...b, ...c, ...d);
-  B.Z.push(B.base, B.base, B.base, B.base);
   for (let k = 0; k < 4; k++) B.C.push(...col);
   B.I.push(i, i + 1, i + 2, i, i + 2, i + 3);
 }

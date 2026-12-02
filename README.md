@@ -15,6 +15,10 @@ partout en France.
   feux rouges à l'arrière. Elles roulent sur le tracé réel de leur ligne et restent visibles
   même en souterrain. Une étiquette au-dessus de chaque rame donne le mode et la ligne. En
   vue éloignée, les trains deviennent de grandes pastilles.
+- **Taille réelle, la même à tous les zooms** : en vue 3D, rames, stations, viaducs et
+  écart entre les voies suivent la carte, comme les immeubles (rien ne grossit quand on
+  dézoome). Longueur réelle (une rame tient dans son quai réel), largeur ×2,2 et hauteur
+  ×2,2 au plus pour qu'une rame reste visible et tienne dans son tunnel.
 - **Clic sur une gare** : les prochains passages dans les deux sens, pour chaque ligne,
   avec le quai, le code mission (RER) et les retards ou suppressions.
 - **Clic sur un train** : toutes les gares qu'il dessert, avec l'heure d'arrivée prévue à
@@ -135,8 +139,9 @@ freinage.
   derrière le précédent, avant la station, comme le ferait la signalisation.
 - **Deux voies par ligne** : chaque ligne est dessinée avec ses deux voies parallèles, une
   par sens. Les rames roulent à droite sur le réseau RATP (métro, RER A et B dans Paris) et
-  à gauche sur le réseau SNCF, comme dans la réalité. L'écart entre les voies est grossi
-  comme les rames, pour que deux trains qui se croisent restent bien distincts.
+  à gauche sur le réseau SNCF, comme dans la réalité. L'écart entre les voies est élargi
+  comme les rames (×2,2, le même à tous les zooms), pour que deux trains qui se croisent
+  restent bien distincts.
 - **Signaux réels** : le flux IDFM contient, pour une partie des passages, des observations
   de la signalisation : « Métro à l'approche », « Métro à quai », « arrivé » (RER, Transilien).
   Elles sont précises à quelques secondes et servent de point d'ancrage à la position.
@@ -239,14 +244,32 @@ En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur rée
   Une ligne passe au-dessus ou au-dessous d'une autre comme dans la réalité (par exemple
   le RER B sous le RER C et la ligne 4 à Saint-Michel, la ligne 11 sous les lignes 3, 5, 8
   et 9 à République) ;
-- la hauteur est exagérée comme la taille des rames, pour que les proportions restent
-  justes ;
-- **ancrées sur la carte** : voies, stations et rames souterraines ou sur viaduc sont
-  dessinées exactement au-dessus de leur position réelle, quels que soient le zoom,
-  l'inclinaison, l'orientation et la partie de la carte affichée (sans cela, l'altitude
-  exagérée les ferait glisser de 20 à 90 px sur le fond de carte en perspective). Elles
-  gardent leur profondeur : une ligne passe toujours au-dessus ou au-dessous d'une autre.
-  Étiquettes et zones de clic des rames restent à leur position réelle (`js/anchor.js`) ;
+- **viaducs à leur hauteur réelle**, à la même échelle que les immeubles 3D de la carte :
+  les voies en hauteur reposent sur un tablier et des piliers jusqu'au sol (coupés à
+  l'entrée des tunnels), et les stations aériennes (Glacière, Corvisart, Chevaleret…)
+  sur une dalle, une poutre de rive et des piliers. Aucune voie ne flotte dans le vide ;
+- **profondeur réelle sous le sol**, selon la ligne : métro construit juste sous la
+  chaussée ≈ 8 à 15 m (Châtelet, République, Étoile), ligne 14 et RER A ≈ 28 m, RER B et
+  D ≈ 23 à 25 m à Châtelet, RER E ≈ 35 m (Haussmann, Magenta), RER C en tranchée couverte
+  le long de la Seine ≈ 6 à 8 m. Les niveaux OSM (layer / level) donnent l'ordre des
+  lignes (2 m de plus par niveau), dans la limite d'une profondeur maximale par ligne :
+  on se repère sur la carte comme dans la réalité ;
+- **rampes réalistes** (4 % au plus) : une voie ne descend qu'une fois entrée dans son
+  tunnel, un viaduc garde sa hauteur jusqu'au bout et la rampe se fait sur le remblai
+  d'accès ; une voie basse (moins de 4,5 m) repose sur un remblai, plus haut sur des
+  piliers. Un tunnel qui débouche directement sur un viaduc (ligne 6 à Passy et à
+  Pasteur, à flanc de colline) remonte dans le tunnel : le viaduc de Bir-Hakeim reste à sa
+  hauteur sur toute la traversée de la Seine. OSM « level < 0 » sans étiquette « tunnel »
+  compte comme souterrain (EOLE à La Défense) ;
+- **contrôle de toutes les lignes** (`npm run audit:3d`, après `npm run build:data`) :
+  chaque tracé (point tous les 10 m) est comparé aux voies OSM (portion en l'air sans
+  pont, souterraine sans tunnel, viaduc ou tunnel ignorés) et chaque station à sa
+  hauteur attendue (stations aériennes du métro). Résultat : 99,7 % des 3 283 km
+  conformes et les 923 stations à la bonne hauteur ; les écarts restants sont des
+  rampes de remblai un peu plus longues que prévu et quelques bifurcations où deux voies
+  parallèles se croisent par un saut-de-mouton ;
+- l'étiquette et la zone de clic d'une rame souterraine suivent la rame dessinée, même
+  carte inclinée ;
 - **raccords en gare** : les tronçons se rejoignent sur la voie réelle, au milieu du quai
   réel quand OpenStreetMap le connaît (environ 600 arrêts), sinon au plus près du point
   de la gare. Plus d'« éperon » vers le centre de la station, ni de rame qui pivote à
@@ -500,7 +523,6 @@ public/            site (HTML/CSS/JS, sans étape de build)
   js/live.js       moteur temps réel : horaires → positions, prochains passages
   js/models.js     maquettes 3D des rames (posées à la hauteur de la voie)
   js/depth.js      voies en relief : souterrain et viaduc
-  js/anchor.js     ancrage de la 3D sur la carte (même place à l'écran qu'au sol)
   js/stations3d.js stations 3D (quais, voûte, plaques)
   js/station-fit.js stations 3D dans les pôles : voies communes, voisines, lignes au-dessus
   js/locate.js     localisation : reconnaissance du train à bord

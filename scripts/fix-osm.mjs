@@ -702,10 +702,26 @@ function cleanJunctions(chosen) {
  * ligne au-dessus ou au-dessous des autres comme en réalité.
  */
 const PER_LEVEL = 7; // m entre deux niveaux souterrains
+/**
+ * Profondeur réelle typique (m, niveau des rails sous la rue) des tunnels de chaque ligne,
+ * au niveau souterrain le moins profond : métro construit à ciel ouvert juste sous la
+ * chaussée (≈ 8 m), ligne 14 et RER creusés au tunnelier, bien plus bas (RER E sous
+ * Haussmann, RER A à Auber et Châtelet), RER C en tranchée couverte le long de la Seine.
+ * Les niveaux OSM (layer / level) disent quelle ligne passe sous quelle autre, pas la
+ * profondeur : chaque niveau de plus ajoute 2 m (l'ordre des lignes est gardé), dans la
+ * limite de la profondeur maximale réaliste de la ligne. On se repère ainsi sur la carte
+ * comme dans la réalité (métro ≈ 8 à 15 m, RER A ≈ 20 à 30 m, RER E ≈ 25 à 35 m).
+ */
+const DEPTH = { metro: [8, 20], rer: [15, 25], train: [8, 15] }; // [profondeur type, maximum]
+const LINE_DEPTH = { 14: [22, 28], A: [20, 30], B: [15, 25], C: [6, 10], D: [18, 25], E: [25, 35] };
+const EXTRA_PER_LEVEL = 2;
+/** Profondeur réelle (m, > 0) d'une voie d'une ligne au niveau OSM lv (1 = le moins profond). */
+const lineDepth = (L, lv) => { const [base, max] = (L && (LINE_DEPTH[L.name] || DEPTH[L.mode])) || [8, 20]; return Math.min(max, base + EXTRA_PER_LEVEL * Math.max(0, lv - 1)); };
 function wayElevation(t, len) {
   const num = (v) => { const n = parseFloat(String(v ?? '').split(';')[0]); return Number.isFinite(n) ? n : null; };
   const layer = num(t.layer), level = num(t.level);
-  const tunnel = (t.tunnel && t.tunnel !== 'no') || t.location === 'underground';
+  // niveau < 0 sans étiquette « tunnel » : voie souterraine aussi (EOLE à La Défense, RER C…)
+  const tunnel = (t.tunnel && t.tunnel !== 'no') || t.location === 'underground' || (level ?? 0) < 0;
   if (tunnel || (layer ?? 0) < 0) {
     if (tunnel && len < 50 && (layer ?? -1) >= -1) return 0; // simple passage sous une route
     const lv = Math.min(layer ?? -1, level != null && level < 0 ? level : 0, -1);
@@ -719,16 +735,53 @@ function wayElevation(t, len) {
 const MAX_GRADE = 0.04; // pente maximale d'une voie de métro (4 %)
 /**
  * Pente limitée : un changement de niveau devient une rampe d'au plus 4 % (points tous les
- * 10 m), centrée sur l'endroit du changement (moyenne d'une passe avant et d'une passe
- * arrière), puis légèrement arrondie.
+ * 10 m), placée du côté de la voie la plus basse (le plus haut des deux passes avant et
+ * arrière), puis légèrement arrondie. Ainsi une voie ne commence à descendre qu'une fois
+ * entrée dans son tunnel (pas de tranchée imaginaire avant l'entrée) et un viaduc garde
+ * sa hauteur sur toute sa longueur (la rampe est sur le remblai d'accès) ; un tunnel qui
+ * débouche directement sur un viaduc (ligne 6 à Passy, à flanc de colline) remonte dans
+ * le tunnel.
  */
-function gradeLimit(z, step = 10) {
-  const d = MAX_GRADE * step, n = z.length;
+function gradeLimit(z, step = 10, grade = MAX_GRADE) {
+  const d = grade * step, n = z.length;
   const f = z.slice(), b = z.slice();
   for (let i = 1; i < n; i++) f[i] = Math.max(f[i - 1] - d, Math.min(f[i - 1] + d, f[i]));
   for (let i = n - 2; i >= 0; i--) b[i] = Math.max(b[i + 1] - d, Math.min(b[i + 1] + d, b[i]));
-  const m = f.map((v, i) => (v + b[i]) / 2);
+  const m = f.map((v, i) => Math.max(v, b[i]));
   return m.map((_, i) => { const w = m.slice(Math.max(0, i - 2), i + 3); return w.reduce((a, v) => a + v, 0) / w.length; });
+}
+
+/**
+ * Petites oscillations effacées : un creux ou une bosse de moins de 3 m sur moins de
+ * 300 m (étiquettes OSM morcelées près d'une bifurcation : RER C vers le pont Rouelle,
+ * −2, −3, −2, −1, −4 m) devient une pente régulière entre les deux points voisins. Une voie
+ * ne monte et ne descend pas pour rien ; les vrais ouvrages (≥ 6 m) ne sont pas touchés.
+ */
+function noWobble(z, amp = 3, span = 30) {
+  const out = z.slice();
+  const sg = (v) => (v > 1e-6 ? 1 : v < -1e-6 ? -1 : 0);
+  for (let pass = 0; pass < 8; pass++) {
+    // points de bascule : changement de sens, début ou fin d'un palier
+    const brk = [0];
+    for (let i = 1; i < out.length - 1; i++) if (sg(out[i] - out[i - 1]) !== sg(out[i + 1] - out[i])) brk.push(i);
+    brk.push(out.length - 1);
+    let changed = false;
+    for (let k = 1; k < brk.length - 1; k++) {
+      const p = brk[k - 1], e = brk[k], n = brk[k + 1];
+      const up = out[e] > out[p] && out[e] > out[n], down = out[e] < out[p] && out[e] < out[n];
+      if (!up && !down) continue; // pas un demi-tour (palier, pente qui continue)
+      // seulement une oscillation qui reste du même côté du sol : un vrai tunnel ou pont
+      // court entre deux portions au sol (creux ou bosse qui traverse le sol) est gardé
+      const side = (v) => (v > 0.3 ? 1 : v < -0.3 ? -1 : 0);
+      if (!side(out[e]) || side(out[p]) !== side(out[e]) || side(out[n]) !== side(out[e])) continue;
+      // demi-tour de moins de amp m (d'un côté au moins) sur moins de span points
+      if (n - p > span || Math.min(Math.abs(out[e] - out[p]), Math.abs(out[e] - out[n])) >= amp) continue;
+      for (let i = p + 1; i < n; i++) out[i] = out[p] + ((out[n] - out[p]) * (i - p)) / (n - p);
+      changed = true; k++;
+    }
+    if (!changed) break;
+  }
+  return out;
 }
 
 /** Simplification d'une polyligne 3D (écart horizontal ≤ tolH, vertical ≤ tolZ). */
@@ -816,9 +869,12 @@ function elevation(data, ways) {
     const pts = resample(decodePolyline(enc), 10);
     total++;
     // altitude brute, avec la direction locale du tracé
+    const Lsi = net.lines[lineOf.get(si)];
     const raw = pts.map((p, i) => {
       const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
-      return find(p, Math.atan2(b[1] - a[1], (b[0] - a[0]) * Math.cos(rad(p[1]))));
+      const z = find(p, Math.atan2(b[1] - a[1], (b[0] - a[0]) * Math.cos(rad(p[1]))));
+      // souterrain : profondeur réelle de la ligne à ce niveau OSM
+      return z != null && z < 0 ? -lineDepth(Lsi, Math.round(-z / PER_LEVEL)) : z;
     });
     if (raw.every((z) => !z)) return { pts, z: pts.map(() => 0) }; // au sol (ou inconnu) sur tout le tracé
     // gare sur viaduc ou souterraine sans étiquette « pont » / « tunnel » dans OSM : un court
@@ -841,7 +897,13 @@ function elevation(data, ways) {
     // médiane sur ± 60 m : une portion isolée à un autre niveau (aiguillage mal étiqueté
     // dans OSM, voie voisine captée par erreur) disparaît
     const med = filled.map((_, i) => { const w = filled.slice(Math.max(0, i - 6), i + 7).sort((x, y) => x - y); return w[w.length >> 1]; });
-    return { pts, z: gradeLimit(med) };
+    // un pont reste au-dessus du sol (au moins 5 m, ou sa hauteur si elle est moindre) :
+    // entre un tunnel et une tranchée trop proches pour des rampes de 4 % (RER C au pont
+    // Rouelle), les rampes se croisaient et la voie passait sous le sol au-dessus de la
+    // Seine. La rampe se fait alors hors du pont, plus raide (8 % au plus).
+    const g = noWobble(gradeLimit(med));
+    const c = g.map((v, i) => (med[i] > 0 ? Math.max(v, Math.min(med[i], 5)) : v));
+    return { pts, z: c.some((v, i) => v !== g[i]) ? noWobble(gradeLimit(c, 10, 2 * MAX_GRADE)) : g };
   });
 
   // 2) continuité en gare : chaque tronçon est calculé à part, et deux tronçons qui se
@@ -870,7 +932,12 @@ function elevation(data, ways) {
     // altitude du quai : moyenne des tronçons à l'arrêt, sur la longueur du quai
     const F = Math.ceil(reach / 10);
     const around = list.flatMap(({ si, atEnd }) => { const z = prof[si].z, n = z.length; return Array.from({ length: Math.min(F + 1, n) }, (_, k) => z[atEnd ? n - 1 - k : k]); });
-    const target = around.length ? around.reduce((a, v) => a + v, 0) / around.length : zs.reduce((a, v) => a + v, 0) / zs.length;
+    let target = around.length ? around.reduce((a, v) => a + v, 0) / around.length : zs.reduce((a, v) => a + v, 0) / zs.length;
+    // station entre deux ouvrages très différents (Passy : tunnel à flanc de colline d'un
+    // côté, viaduc de Bir-Hakeim de l'autre) : le quai est au niveau du plus haut, la rampe
+    // se fait dans le tunnel (la moyenne faisait redescendre le viaduc en pleine Seine)
+    const all = around.length ? around : zs;
+    if (Math.max(...all) - Math.min(...all) > 7) target = Math.max(...all);
     if (!reach && Math.max(...zs) - Math.min(...zs) < 0.3) continue;
     list.forEach(({ si, atEnd }) => {
       const z = prof[si].z, n = z.length;
