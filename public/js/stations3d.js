@@ -25,7 +25,7 @@
  * quai comme en réalité.
  */
 import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
-import { RAIL_PX } from './tracks.js';
+import { RAIL_PX, railScale } from './tracks.js';
 import { distance } from './network.js';
 import { segmentGrid, neighbours, fit } from './station-fit.js';
 
@@ -111,7 +111,7 @@ export class StationLayer {
    * @param {number} vz    exagération des altitudes
    * @param {number} ul    exagération des longueurs des rames
    */
-  update(map, zoom, uw, vz, ul) {
+  update(map, zoom, uw, vz, ul, uh = uw) {
     const visible = zoom >= 15.3;
     this.group.visible = visible;
     if (!visible) return;
@@ -120,12 +120,12 @@ export class StationLayer {
     const L = this.last;
     if (L && Math.abs(L.zoom - zoom) < 0.15 && distance([c.lng, c.lat], L.c) < L.r * 0.4) return;
     this.last = { zoom, c: [c.lng, c.lat], r };
-    this.build([c.lng, c.lat], r, zoom, uw, vz, ul);
+    this.build([c.lng, c.lat], r, zoom, uw, vz, ul, uh);
   }
 
-  build(center, radius, zoom, uw, vz, ul) {
+  build(center, radius, zoom, uw, vz, ul, uh = uw) {
     for (const ch of [...this.group.children]) { this.group.remove(ch); ch.geometry.dispose(); if (ch.material.map) ch.material.dispose(); }
-    const dz = this.depth, f = zoom <= 12 ? 0 : zoom < 14.5 ? (Math.pow(2, zoom - 12) - 1) / (Math.pow(2, 2.5) - 1) : zoom <= 17.13 ? 1 : Math.pow(2, Math.min(zoom, 22) - 17.13);
+    const dz = this.depth, f = railScale(zoom);
     const pxR = (f * dz.K) / (512 * Math.pow(2, zoom)); // unités locales par pixel (line-offset)
     const S = { P: [], C: [], I: [] }, G = { P: [], C: [], I: [] };
     const plates = [];
@@ -155,7 +155,7 @@ export class StationLayer {
       const kind = zMid <= -1.5 ? 'under' : zMid >= 1.5 ? 'viaduct' : 'surface'; // dès 1,5 m : posée sur sa structure, jamais dans le vide
       const off = (RAIL_PX[line.mode] ?? RAIL_PX.rer) * pxR;
       const m0 = off + (d.halfW + d.gap) * uw, m1 = m0 + d.plat * uw, mw = m1 + 0.35 * uw;
-      const fz = fit(stop.nb, sa, sb, { m0, m1, mw, vault: d.vault, h: d.h }, zMid, uw, vz);
+      const fz = fit(stop.nb, sa, sb, { m0, m1, mw, vault: d.vault, h: d.h }, zMid, uw, vz, uh);
       // voies communes ou très proches (RER B et D…) : une seule station, celle de la
       // première ligne construite ici, qui englobe les voies des autres
       // (ou déjà englobée par la station d'une autre ligne)
@@ -164,9 +164,10 @@ export class StationLayer {
       for (const l of [line.id, ...fz.merged]) { if (!drawn.has(l)) drawn.set(l, []); drawn.get(l).push(stop.J); }
       const W = (side) => fz.side[side]; // { m0, m1, mw } de ce côté
       const hasPlat = (side) => W(side).m1 - W(side).m0 >= 0.6 * uw;
-      // point d'un profil : côté (±1), distance latérale, hauteur réelle (× uw)
+      // point d'un profil : côté (±1), distance latérale, hauteur réelle (× uh : hauteurs
+      // limitées pour tenir à la profondeur réelle de la voie)
       const zs = (z) => (z > 0 ? z : z * vz); // hauteur réelle au-dessus du sol, profondeur exagérée (cf. models.js shownZ)
-      const P = (i, side, lat, h) => { const p = prof[i]; return [p.L[0] + p.n[0] * side * lat, p.L[1] + p.n[1] * side * lat, zs(p.z) + h * uw]; };
+      const P = (i, side, lat, h) => { const p = prof[i]; return [p.L[0] + p.n[0] * side * lat, p.L[1] + p.n[1] * side * lat, zs(p.z) + h * uh]; };
       const strip = (B, a, b, col) => { // bande le long du quai entre deux lignes de profil a(i), b(i)
         for (let i = 0; i < N; i++) quad(B, a(i), a(i + 1), b(i + 1), b(i), col);
       };
@@ -192,23 +193,23 @@ export class StationLayer {
           const STEPS = 16, c = (mwR - mwL) / 2, r = (mwR + mwL) / 2;
           for (let j = 0; j < STEPS; j++) {
             const a0 = (Math.PI * j) / STEPS, a1 = (Math.PI * (j + 1)) / STEPS;
-            const pt = (i, a) => { const p = prof[i], lat = c + Math.cos(a) * r, h = d.h + (vault - d.h) * Math.pow(Math.sin(a), 0.6); return [p.L[0] + p.n[0] * lat, p.L[1] + p.n[1] * lat, zs(p.z) + h * uw]; };
+            const pt = (i, a) => { const p = prof[i], lat = c + Math.cos(a) * r, h = d.h + (vault - d.h) * Math.pow(Math.sin(a), 0.6); return [p.L[0] + p.n[0] * lat, p.L[1] + p.n[1] * lat, zs(p.z) + h * uh]; };
             const crown = j === STEPS / 2 - 1 || j === STEPS / 2;
             for (let i = 0; i < N; i++) quad(G, pt(i, a0), pt(i + 1, a0), pt(i + 1, a1), pt(i, a1), crown ? COL.crown : COL.vault);
           }
           // plaques au nom de la station sur les piédroits, tous les ≈ 30 m réels
           if (vault >= d.h + 2.8) {
             const pe = Math.max(1, Math.round(30 / ((sb - sa) / N / scale)));
-            for (let i = Math.max(1, pe >> 1); i < N; i += pe) for (const side of [-1, 1]) if (hasPlat(side) && !W(side).limited) plates.push({ name: this.net.stations[stop.st].name, i, side, P, prof, mw: W(side).mw, d, uw, vz });
+            for (let i = Math.max(1, pe >> 1); i < N; i += pe) for (const side of [-1, 1]) if (hasPlat(side) && !W(side).limited) plates.push({ name: this.net.stations[stop.st].name, i, side, P, prof, mw: W(side).mw, d, uw, uh, vz });
           }
         }
       } else {
         if (kind === 'viaduct') {
           // station aérienne posée sur sa structure : dalle sous les quais, poutre de rive
           // et piliers jusqu'au sol (hauteur réelle, comme les immeubles de la carte)
-          const ground = (i) => -zs(prof[i].z) / uw; // le sol, en unités de hauteur de la station
+          const ground = (i) => -zs(prof[i].z) / uh; // le sol, en unités de hauteur de la station
           const edge = (side) => (hasPlat(side) ? W(side).m1 : W(side).m0);
-          const T = 0.7; // épaisseur de la dalle (× uw)
+          const T = 0.7; // épaisseur de la dalle (× uh)
           strip(S, (i) => P(i, -1, edge(-1), -T), (i) => P(i, 1, edge(1), -T), COL.soffit);
           for (const side of [-1, 1]) {
             strip(S, (i) => P(i, side, edge(side), -T), (i) => P(i, side, edge(side), hasPlat(side) ? 0 : d.h), COL.beam);
@@ -250,10 +251,10 @@ export class StationLayer {
   }
 
   /** Plaque émaillée bleue au nom de la station (comme sur les quais du métro). */
-  plate({ name, i, side, prof, mw, d, uw, vz }) {
+  plate({ name, i, side, prof, mw, d, uw, uh, vz }) {
     const p = prof[i], q = prof[Math.min(prof.length - 1, i + 1)], o = prof[Math.max(0, i - 1)];
     const t = norm([q.L[0] - o.L[0], q.L[1] - o.L[1]]);
-    const w = 4.2 * uw, h = 0.9 * uw, lat = mw - 0.05 * uw, z = (p.z > 0 ? p.z : p.z * vz) + (d.h + 1.7) * uw;
+    const w = 4.2 * uw, h = 0.9 * uh, lat = mw - 0.05 * uw, z = (p.z > 0 ? p.z : p.z * vz) + (d.h + 1.7) * uh;
     const cx = p.L[0] + p.n[0] * side * lat, cy = p.L[1] + p.n[1] * side * lat;
     const geo = new THREE.PlaneGeometry(w, h);
     let tex = this.textures.get(name);

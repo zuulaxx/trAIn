@@ -702,6 +702,21 @@ function cleanJunctions(chosen) {
  * ligne au-dessus ou au-dessous des autres comme en réalité.
  */
 const PER_LEVEL = 7; // m entre deux niveaux souterrains
+/**
+ * Profondeur réelle typique (m, niveau des rails sous la rue) des tunnels de chaque ligne,
+ * au niveau souterrain le moins profond : métro construit à ciel ouvert juste sous la
+ * chaussée (≈ 8 m), ligne 14 et RER creusés au tunnelier, bien plus bas (RER E sous
+ * Haussmann, RER A à Auber et Châtelet), RER C en tranchée couverte le long de la Seine.
+ * Les niveaux OSM (layer / level) disent quelle ligne passe sous quelle autre, pas la
+ * profondeur : chaque niveau de plus ajoute 2 m (l'ordre des lignes est gardé), dans la
+ * limite de la profondeur maximale réaliste de la ligne. On se repère ainsi sur la carte
+ * comme dans la réalité (métro ≈ 8 à 15 m, RER A ≈ 20 à 30 m, RER E ≈ 25 à 35 m).
+ */
+const DEPTH = { metro: [8, 20], rer: [15, 25], train: [8, 15] }; // [profondeur type, maximum]
+const LINE_DEPTH = { 14: [22, 28], A: [20, 30], B: [15, 25], C: [6, 10], D: [18, 25], E: [25, 35] };
+const EXTRA_PER_LEVEL = 2;
+/** Profondeur réelle (m, > 0) d'une voie d'une ligne au niveau OSM lv (1 = le moins profond). */
+const lineDepth = (L, lv) => { const [base, max] = (L && (LINE_DEPTH[L.name] || DEPTH[L.mode])) || [8, 20]; return Math.min(max, base + EXTRA_PER_LEVEL * Math.max(0, lv - 1)); };
 function wayElevation(t, len) {
   const num = (v) => { const n = parseFloat(String(v ?? '').split(';')[0]); return Number.isFinite(n) ? n : null; };
   const layer = num(t.layer), level = num(t.level);
@@ -854,9 +869,12 @@ function elevation(data, ways) {
     const pts = resample(decodePolyline(enc), 10);
     total++;
     // altitude brute, avec la direction locale du tracé
+    const Lsi = net.lines[lineOf.get(si)];
     const raw = pts.map((p, i) => {
       const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
-      return find(p, Math.atan2(b[1] - a[1], (b[0] - a[0]) * Math.cos(rad(p[1]))));
+      const z = find(p, Math.atan2(b[1] - a[1], (b[0] - a[0]) * Math.cos(rad(p[1]))));
+      // souterrain : profondeur réelle de la ligne à ce niveau OSM
+      return z != null && z < 0 ? -lineDepth(Lsi, Math.round(-z / PER_LEVEL)) : z;
     });
     if (raw.every((z) => !z)) return { pts, z: pts.map(() => 0) }; // au sol (ou inconnu) sur tout le tracé
     // gare sur viaduc ou souterraine sans étiquette « pont » / « tunnel » dans OSM : un court

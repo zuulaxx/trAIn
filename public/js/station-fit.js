@@ -101,7 +101,7 @@ export function neighbours(grid, stop, zAt, reach = 90) {
  *
  * Renvoie { merged: [lignes], side: { '-1': { m0, m1, mw, limited }, '1': {…} }, vault }.
  */
-export function fit(nb, sa, sb, d, z, uw, vz) {
+export function fit(nb, sa, sb, d, z, uw, vz, uh = uw) {
   const inRange = nb.filter((e) => e.s >= sa - 5 && e.s <= sb + 5);
   const bins = Math.max(1, Math.round((sb - sa) / 10));
   const bin = (s) => Math.min(bins - 1, Math.max(0, Math.floor(((s - sa) / (sb - sa || 1)) * bins)));
@@ -144,13 +144,13 @@ export function fit(nb, sa, sb, d, z, uw, vz) {
   // hauteur libre : voie d'une autre ligne au-dessus (avec la largeur de sa propre
   // station ou de ses rames élargies), et sol au-dessus d'une station peu profonde
   let cap = d.vault;
-  if (z < 0) cap = Math.min(cap, (-z * vz) / uw - 0.3);
+  if (z < 0) cap = Math.min(cap, (-z * vz) / uh - 0.3);
   const margin = d.mw; // demi-largeur d'une station voisine (ordre de grandeur)
   for (const e of nb) {
     if (e.dz <= 1 || mergedLat.has(e.line)) continue;
     if (e.s < sa - margin || e.s > sb + margin) continue;
     if (Math.abs(e.lat) > side[Math.sign(e.lat) || 1].mw + margin) continue;
-    cap = Math.min(cap, (e.dz * vz) / uw - 1);
+    cap = Math.min(cap, (e.dz * vz) / uh - 1);
   }
   return { merged, side, vault: cap };
 }

@@ -195,11 +195,19 @@ function addNetworkLayers() {
   // Largeur d'une voie : plus étroite que l'écart entre les deux voies pour qu'on
   // les distingue (liseré blanc entre elles), puis grandit avec la carte.
   const byMode = (m, r) => ['case', ['==', ['get', 'mode'], 'metro'], m, r];
+  // En vue 3D, la largeur suit la carte (même taille sur le terrain à tous les zooms, comme
+  // les rames et l'écart entre les voies) dès qu'elle dépasse la largeur du plan du réseau.
   const grow = Math.pow(2, 22 - 17.13);
-  const width = (add) => ['interpolate', ['exponential', 2], ['zoom'],
-    9, byMode(1.6 + add * 0.5, 2.4 + add * 0.5), 12, byMode(3.6 + add, 4.8 + add),
-    14.5, byMode(RAIL_PX.metro * 1.2 + add, RAIL_PX.rer * 1.2 + add), 17.13, byMode(RAIL_PX.metro * 1.2 + add, RAIL_PX.rer * 1.2 + add),
-    22, byMode((RAIL_PX.metro * 1.2 + add) * grow, (RAIL_PX.rer * 1.2 + add) * grow)];
+  const W17 = (add) => [RAIL_PX.metro * 1.2 + add, RAIL_PX.rer * 1.2 + add];
+  const zFrom = (w17, w12) => 17.13 - Math.log2(w17 / w12); // zoom où la largeur à l'échelle rejoint celle du plan
+  const width = (add) => {
+    const [m17, r17] = W17(add), m12 = 3.6 + add, r12 = 4.8 + add;
+    const z = Math.min(zFrom(m17, m12), zFrom(r17, r12));
+    return ['interpolate', ['exponential', 2], ['zoom'],
+      9, byMode(1.6 + add * 0.5, 2.4 + add * 0.5), 12, byMode(m12, r12),
+      z, byMode(m17 * Math.pow(2, z - 17.13), r17 * Math.pow(2, z - 17.13)),
+      22, byMode(m17 * grow, r17 * grow)];
+  };
   const offset = railOffsetExpr();
   map.addLayer({ id: 'lines-casing', type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'sort'] }, paint: { 'line-color': '#ffffff', 'line-width': width(3), 'line-offset': offset, 'line-opacity': lineOpacity(0.9) } });
   map.addLayer({ id: 'lines', type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'sort'] }, paint: { 'line-color': ['get', 'color'], 'line-width': width(0), 'line-offset': offset } });

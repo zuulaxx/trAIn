@@ -14,7 +14,7 @@
  * proportions restent justes : deux lignes séparées de 7 m ne se touchent pas.
  */
 import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
-import { RAIL_PX } from './tracks.js';
+import { RAIL_PX, railScale } from './tracks.js';
 import { StationLayer } from './stations3d.js';
 
 /* global maplibregl */
@@ -266,7 +266,7 @@ export class TrackDepth {
     this.group.position.set((this.O.x - o.x) / sc, -(this.O.y - o.y) / sc, 0);
     this.group.scale.set(sf / sc, sf / sc, 1);
     // pixels → unités de la géométrie, comme line-offset (cf. tracks.js : railPx)
-    const f = zoom <= 12 ? 0 : zoom < 14.5 ? (Math.pow(2, zoom - 12) - 1) / (Math.pow(2, 2.5) - 1) : zoom <= 17.13 ? 1 : Math.pow(2, Math.min(zoom, 22) - 17.13);
+    const f = railScale(zoom);
     this.uniforms.uK.value = f * this.K / (512 * Math.pow(2, zoom));
     this.uniforms.uZ.value = vz;
   }

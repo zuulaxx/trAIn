@@ -43,21 +43,29 @@ export const SPECS = {
 };
 
 /**
- * Exagération : de près, proportions réelles (un peu grossies) ; de loin, les rames
- * grossissent davantage en largeur/hauteur qu'en longueur pour rester lisibles
- * sans déborder sur les gares voisines.
+ * Taille des maquettes : la même à tous les zooms, comme dans la réalité (une rame ne
+ * grossit pas quand on s'éloigne). Longueur réelle (une rame tient dans son quai réel) ;
+ * largeur ×2,2 pour qu'une rame reste visible en vue éloignée ; les voies sont écartées
+ * d'autant (tracks.js).
  */
-export function exaggeration(zoom) {
-  const k = Math.pow(2, 17 - zoom);
-  return { w: Math.min(18, Math.max(2.2, k * 2.4)), l: Math.min(7, Math.max(1.6, k * 1.1)) };
+export const MODEL_W = 2.2, MODEL_L = 1;
+export function exaggeration() {
+  return { w: MODEL_W, l: MODEL_L };
 }
 
 /**
- * Exagération des profondeurs (souterrain) : deux lignes à 7 m l'une de l'autre restent
- * séparées, sans plonger trop loin sous la surface (×3 au plus : au-delà, une voie
- * souterraine se voit trop loin de sa rue quand la carte est inclinée).
+ * Échelle des profondeurs : 1, profondeur réelle (comme les hauteurs des viaducs et des
+ * immeubles de la carte) : une ligne de métro juste sous la chaussée est à ≈ 8 m, le
+ * RER E sous Haussmann à ≈ 30 m. On se repère sur la carte comme dans la réalité.
  */
-export function verticalScale(zoom) { return Math.min(3, exaggeration(zoom).w * 0.85); }
+export function verticalScale() { return 1; }
+
+/**
+ * Exagération des hauteurs des maquettes (rames, quais, voûtes) : limitée à ×2,4 pour
+ * qu'une rame tienne dans son tunnel à sa profondeur réelle (les largeurs, elles, restent
+ * grossies pour rester visibles en vue éloignée).
+ */
+export function heightScale(zoom) { return Math.min(exaggeration(zoom).w, 2.4); }
 
 /**
  * Altitude affichée (m) d'une voie : hauteur réelle au-dessus du sol (viaducs, à la même
@@ -446,9 +454,9 @@ export class TrainLayer {
     this.origin = o;
     this.scale = o.meterInMercatorCoordinateUnits();
     const { w: uw, l: ul } = exaggeration(zoom);
-    const vz = verticalScale(zoom);
+    const vz = verticalScale(zoom), uh = heightScale(zoom);
     this.depth?.update(o, this.scale, zoom, vz);
-    this.depth?.stations.update(this.map, zoom, uw, vz, ul);
+    this.depth?.stations.update(this.map, zoom, uw, vz, ul, uh);
     const counts = {};
     const mat = new THREE.Matrix4(), q = new THREE.Quaternion(), qx = new THREE.Quaternion(), p = new THREE.Vector3(), sc = new THREE.Vector3(), color = new THREE.Color();
     const zAxis = new THREE.Vector3(0, 0, 1), xAxis = new THREE.Vector3(1, 0, 0);
@@ -500,7 +508,7 @@ export class TrainLayer {
         // inclinaison dans les rampes (la cabine de queue regarde vers l'arrière)
         const slope = Math.atan2(zF - zB, Math.hypot(F[0] - B[0], F[1] - B[1]) || 1);
         if (Math.abs(slope) > 1e-3) q.multiply(qx.setFromAxisAngle(xAxis, isTail ? -slope : slope));
-        sc.set(uw, ul, uw);
+        sc.set(uw, ul, uh);
         mat.compose(p, q, sc);
         const i = cnt[type]++;
         if (i >= MAX) continue;
