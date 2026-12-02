@@ -37,6 +37,10 @@ jobs:
         run: npm run build:france
       - if: steps.when.outputs.run == 'true'
         run: npm test
+      # contrôle des voies : une voie coupée, une gare non raccordée ou un train hors de
+      # ses rails arrête la mise à jour (le site garde les données de la veille)
+      - if: steps.when.outputs.run == 'true'
+        run: node --max-old-space-size=4000 scripts/audit-3d.mjs --strict
       - name: Commit si le réseau a changé
         if: steps.when.outputs.run == 'true'
         run: |

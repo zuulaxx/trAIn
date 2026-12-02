@@ -308,10 +308,15 @@ function unifyLegs(data, ctx, platforms = [], ways = null) {
   for (const g of chosen.values()) { const r = railSmooth(g.pts, net.lines[g.line]?.mode === 'metro' ? 60 : 150); if (r.changed) { g.pts = r.pts; smoothed++; } }
   console.log(`Lissage : ${smoothed} tronçons sans décrochement ni courbe impossible`);
   straightenStations(chosen, anchors, net);
+  const reclosed = closeStationGaps(chosen, anchors);
+  if (reclosed) console.log(`Raccord en gare : ${reclosed} écarts refermés après redressement des quais`);
   // longueur des quais réels (m), pour les stations en 3D
   data.platforms = Object.fromEntries([...anchors].map(([k, pl]) => [k, Math.round(pl.len)]));
   try { fs.writeFileSync(path.join(ROOT, '.cache', 'osm', 'anchors.json'), JSON.stringify(Object.fromEntries([...anchors].map(([k, pl]) => [k, pl.c])))); } catch { /* contrôle seulement */ }
   const express = expressLegs(chosen, data, net);
+  // les directs recalés ne partent plus d'un autre quai : dernière passe de raccord en gare
+  const closedLate = closeStationGaps(chosen, anchors);
+  if (closedLate) console.log(`Raccord en gare : ${closedLate} écarts refermés après les directs`);
   for (const g of chosen.values()) {
     const idx = addShape(g.pts);
     for (const c of g.list) (data.patterns[c.pi].fix ||= {})[c.k] = c.a === g.a ? idx : -idx - 1;
@@ -491,6 +496,27 @@ function snapStations(chosen, ctx, stations, anchors = new Map()) {
     });
     slid++;
   }
+  const closed = closeStationGaps(chosen, anchors);
+  console.log(`Raccord en gare : ${closed} écarts entre tronçons refermés`);
+  console.log(`Raccord en gare : ${snapped} arrêts sur la voie réelle (${moved} extrémités de tronçon déplacées, ${slid} arrêts glissés jusqu'au milieu de leur quai)`);
+}
+
+/**
+ * Tronçons d'une ligne qui n'arrivent pas au même point d'une gare : reliés en un point
+ * d'arrêt commun. Appelé au raccord en gare, puis de nouveau après le redressement des
+ * quais (qui pouvait rouvrir un écart : RER D à Gare de Lyon, 123 m). Renvoie le nombre
+ * d'écarts refermés.
+ */
+function closeStationGaps(chosen, anchors = new Map()) {
+  const byStation = new Map();
+  for (const g of chosen.values()) {
+    if (g.a === g.b) continue;
+    for (const [st, atStart] of [[g.a, true], [g.b, false]]) {
+      const k = g.line + '|' + st;
+      if (!byStation.has(k)) byStation.set(k, []);
+      byStation.get(k).push({ g, atStart });
+    }
+  }
   // Tronçons qui n'arrivent pas au même point (jusqu'à 250 m d'écart, ex. ligne 14 à
   // Bercy, ligne 1 à Hôtel de Ville) : ils sont reliés en un point d'arrêt commun, sur la
   // ligne qui joint leurs extrémités, au plus près du quai réel (ou au milieu).
@@ -551,8 +577,7 @@ function snapStations(chosen, ctx, stations, anchors = new Map()) {
     });
     closed++;
   }
-  console.log(`Raccord en gare : ${closed} écarts entre tronçons refermés`);
-  console.log(`Raccord en gare : ${snapped} arrêts sur la voie réelle (${moved} extrémités de tronçon déplacées, ${slid} arrêts glissés jusqu'au milieu de leur quai)`);
+  return closed;
 }
 
 /**
@@ -1353,6 +1378,12 @@ function elevation(data, ways) {
   }
   // dernier mot aux raccords (une correction peut en décaler un voisin sur un tronçon court)
   for (let it = 0; it < 10; it++) { sharedTracks(prof, lineOf); const n = enforceJunctions(prof, J); if (!n) break; }
+  // garantie finale : les raccords seuls, jusqu'à ce qu'il n'en reste aucun à corriger
+  // (voies communes et raccords peuvent se renvoyer la balle : RER A à Cergy-Préfecture,
+  // marche de 12 m avec les données OSM d'un soir)
+  let left = 0;
+  for (let it = 0; it < 30; it++) { left = enforceJunctions(prof, J); if (!left) break; }
+  if (left) console.warn(`⚠  Raccords : ${left} encore à des hauteurs différentes`);
   console.log(`Croisements : ${sep} corrections d'écart vertical entre lignes ; ${rejoined} raccords et ${shared} voies communes remis à la même hauteur`);
 
   // 3) simplification 3D et enregistrement
