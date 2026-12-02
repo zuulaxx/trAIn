@@ -112,6 +112,7 @@ export const AERIAL = {
 const near = (v, z, ok) => v != null && ok.includes(v.kind);
 const report = [];
 let stations = 0;
+let crossings = [];
 let totalM = 0, okM = 0;
 for (const line of net.lineList) {
   const find = finder(line);
@@ -176,6 +177,36 @@ for (const line of net.lineList) {
   report.push({ line, issues, st });
 }
 
+// Croisements entre lignes : deux voies qui se croisent sur le plan (à moins de 8 m) doivent
+// être à des niveaux nettement différents (rame affichée ≈ 4,8 m de haut), sauf
+// croisement à niveau au sol et voies communes (parallèles, même niveau).
+{
+  const C = 0.0002, pts = [];
+  for (const line of net.lineList) for (const { pts: P, z } of net.lineGeometries3(line.id)) {
+    const S = resample(P, z);
+    for (const s of S) pts.push({ ...s, line });
+  }
+  const grid = new Map();
+  pts.forEach((s, k) => { const key = Math.floor(s.p[0] / C) + ':' + Math.floor(s.p[1] / C); if (!grid.has(key)) grid.set(key, []); grid.get(key).push(k); });
+  const found = new Map();
+  pts.forEach((a, ka) => {
+    const cx = Math.floor(a.p[0] / C), cy = Math.floor(a.p[1] / C);
+    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const kb of grid.get(x + ':' + y) || []) {
+      if (kb <= ka) continue;
+      const b = pts[kb];
+      if (b.line === a.line || dist(a.p, b.p) > 8) continue;
+      let da = Math.abs(a.brg - b.brg) % Math.PI; if (da > Math.PI / 2) da = Math.PI - da;
+      if (da < 0.5) continue; // parallèles : voies communes ou côte à côte
+      if (Math.abs(a.z) < 0.5 && Math.abs(b.z) < 0.5) continue; // croisement à niveau au sol
+      if (Math.abs(a.z - b.z) >= 5.5) continue;
+      const names = [a.line.name, b.line.name].sort().join(' × ');
+      const key = names + '@' + a.p[0].toFixed(3) + ',' + a.p[1].toFixed(3);
+      if (!found.has(key)) found.set(key, { names, at: a.p, dz: Math.abs(a.z - b.z), za: a.z, zb: b.z, la: a.line.name, lb: b.line.name });
+    }
+  });
+  crossings = [...found.values()];
+}
+
 const label = { air: "en l'air sans pont OSM", sous: 'souterrain sans tunnel OSM', 'viaduc-au-sol': 'viaduc OSM, tracé au sol', 'tunnel-au-sol': 'tunnel OSM, tracé au sol' };
 let n = 0;
 for (const { line, issues, st } of report) {
@@ -183,5 +214,10 @@ for (const { line, issues, st } of report) {
   console.log(`\n${line.mode === 'metro' ? 'Métro' : line.mode === 'rer' ? 'RER' : 'Train'} ${line.name}`);
   for (const x of issues.sort((a, b) => b.len - a.len)) { n++; console.log(`  ${label[x.type]} : ${x.len} m (${x.zmin.toFixed(1)} à ${x.zmax.toFixed(1)} m) vers ${x.at[1].toFixed(5)}, ${x.at[0].toFixed(5)}`); }
   for (const s of st) { n++; console.log('  ' + s); }
+}
+if (crossings.length) {
+  console.log(`\nCroisements trop serrés (moins de 5,5 m entre les rails) : ${crossings.length}`);
+  for (const c of crossings.slice(0, 40)) console.log(`  ${c.names} : ${c.la} ${c.za.toFixed(1)} m, ${c.lb} ${c.zb.toFixed(1)} m vers ${c.at[1].toFixed(5)}, ${c.at[0].toFixed(5)}`);
+  n += crossings.length;
 }
 console.log(`\n${n} défaut(s). Stations contrôlées : ${stations}. Tracés contrôlés : ${(totalM / 1000).toFixed(0)} km, ${(100 * okM / totalM).toFixed(1)} % conformes.`);
