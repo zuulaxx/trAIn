@@ -861,7 +861,7 @@ function renderVehicle(id, now) {
     else if (s.kind === 'station') where = `À quai à <b>${esc(net.stations[s.st].name)}</b>`;
     else where = `Entre <b>${esc(net.stations[s.from].name)}</b> et <b>${esc(net.stations[s.to].name)}</b>`;
     const m = certainRadius(s, line.mode);
-    if (!(isAboard('vehicle', id) && gpsFresh())) where += `<div class="precision ${s.unc >= UNC_SHOW ? 'low' : ''}">${s.signal ? '📡 Signal réel reçu · ' : ''}Dans le cercle de ${fmtDist(m)} de rayon${s.unc >= UNC_SHOW ? ' (position incertaine)' : ''} · info IDFM il y a ${s.age < 90 ? s.age + ' s' : Math.round(s.age / 60) + ' min'}</div>`;
+    if (!(isAboard('vehicle', id) && gpsFresh())) where += `<div class="precision ${s.unc >= UNC_SHOW ? 'low' : ''}">${s.signal ? '📡 Signal réel reçu · ' : ''}Dans le cercle de ${fmtDist(m)} de rayon${s.unc >= UNC_SHOW ? ' (position incertaine)' : ''} · info IDFM il y a ${ageTxt(s.age)}${plannedTxt(s, "de l'exploitant")}</div>`;
   }
   const delay = live.delay(j, now);
   const stops = live.stops(j);
@@ -943,7 +943,9 @@ function renderLine(id, now) {
 // Voie : « 11 », « B »… ; avant l'affectation de la voie, la SNCF peut n'indiquer que le hall
 const voieTxt = (q) => (!q ? '' : /^(hall|quai)/i.test(q) ? q : 'Voie ' + q);
 const glAge = () => (gl?.src ? Math.max(0, Math.round(nowSec() - gl.src)) : null);
-const ageTxt = (a) => (a == null ? '' : a < 90 ? `${a} s` : `${Math.round(a / 60)} min`);
+const ageTxt = (a) => { if (a == null) return ''; if (a < 90) return `${a} s`; const m = Math.round(a / 60); return m < 90 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`; };
+/** Course qui roule sur son horaire prévu : pas d'actualisation récente de l'exploitant. */
+const plannedTxt = (s, who) => (s.planned ? ` · à l'heure prévue (pas d'actualisation ${who} depuis ${ageTxt(s.recAge)})` : '');
 
 function glDelayTag(c, kind, now) {
   if (c.x) return '<span class="tag bad">Supprimé</span>';
@@ -1216,7 +1218,7 @@ function renderGlTrain(id, now) {
     if (s.kind === 'station') where = s.origin ? `À quai à <b>${esc(gl.name(s.st))}</b>, départ à ${fmt(first.D)}` : s.terminus ? `Arrivé à <b>${esc(gl.name(s.st))}</b>` : `En gare de <b>${esc(gl.name(s.st))}</b>`;
     else where = `Entre <b>${esc(gl.name(s.from))}</b> et <b>${esc(gl.name(s.to))}</b>`;
     const m = certainRadius(s, tr.hs ? 'hs' : 'gl');
-    if (!(isAboard('gltrain', id) && gpsFresh())) where += `<div class="precision ${s.theoretical ? 'low' : ''}">${s.theoretical ? 'Pas d\'information temps réel : position d\'après l\'horaire prévu' : `Position d'après le temps réel SNCF · info il y a ${ageTxt(s.age)}`} · dans le cercle de ${fmtDist(m)} de rayon</div>`;
+    if (!(isAboard('gltrain', id) && gpsFresh())) where += `<div class="precision ${s.theoretical ? 'low' : ''}">${s.theoretical ? 'Pas d\'information temps réel : position d\'après l\'horaire prévu' : `Position d'après le temps réel SNCF · info il y a ${ageTxt(s.age)}${plannedTxt(s, 'SNCF')}`} · dans le cercle de ${fmtDist(m)} de rayon</div>`;
   } else if (now < first.D) where = `Pas encore en circulation : à quai à <b>${esc(gl.name(first.st))}</b> environ 20 min avant son départ (${fmt(first.D)})`;
   else where = 'Parcours terminé';
   const delay = s ? s.delay : now < first.D ? tr.depDelay : tr.arrDelay;

@@ -342,8 +342,13 @@ export class Mainline {
   /** Précision : temps réel reçu ou non, âge de l'information SNCF. */
   uncertainty(tr, s, now) {
     if (!tr.rt) return { unc: 120, age: null, theoretical: true };
-    const age = Math.max(0, now - (tr.rec ?? this.src ?? this.t));
-    return { unc: Math.round(Math.hypot(40, 0.15 * Math.min(age, 1800))), age: Math.round(age) };
+    // âge : celui du flux SNCF reçu ; l'heure de mise à jour de la course (RecordedAtTime)
+    // n'avance que si ses heures changent (train à l'heure : souvent plusieurs heures)
+    const feed = this.src ?? this.t;
+    const age = Math.max(0, now - feed);
+    const recAge = tr.rec != null ? Math.max(0, feed - tr.rec) : null;
+    const planned = recAge != null && recAge > 1800;
+    return { unc: Math.round(Math.hypot(40, 0.15 * Math.max(age, Math.min(recAge ?? 0, 600)))), age: Math.round(age), recAge: recAge == null ? null : Math.round(recAge), planned };
   }
 
   delay(tr, now) {
