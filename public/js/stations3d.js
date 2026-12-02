@@ -237,6 +237,13 @@ export class StationLayer {
     this.add(S, this.solid, 1);
     this.add(G, this.glass, 7);
     for (const pl of plates) this.plate(pl);
+    // textures des plaques : gardées pour les stations proches, libérées au-delà de 150
+    // (survol de tout Paris : plus de 900 stations, ≈ 200 Mo de mémoire graphique sinon,
+    // de quoi faire perdre le contexte WebGL sur iPhone)
+    if (this.textures.size > 150) {
+      const used = new Set(plates.map((pl) => pl.name));
+      for (const [name, tex] of this.textures) if (!used.has(name)) { tex.dispose(); this.textures.delete(name); }
+    }
   }
 
   add(B, mat, order) {

@@ -12,6 +12,8 @@
  *  - stations : hauteur du quai comparée à celle de la voie, et stations aériennes
  *    connues (métro parisien) au sol dans les données.
  * Les rampes (pente de 4 % au plus) sont tolérées aux extrémités d'un pont ou d'un tunnel.
+ * Contrôles de continuité : croisements entre lignes assez espacés, raccords sans marche,
+ * voie commune à une seule hauteur, trajets des trains sur des rails dessinés.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -207,6 +209,68 @@ for (const line of net.lineList) {
   crossings = [...found.values()];
 }
 
+// Raccords et voies communes : deux tracés qui se rejoignent ou passent sur la même voie
+// (à moins de 2 m, parallèles) doivent être à la même hauteur, sinon la voie est coupée
+// (marche) ou dessinée en double. Et chaque trajet de train suit des rails dessinés.
+const steps = [], doubled = [], offRail = [], gaps = [];
+{
+  const C = 0.0002, P = [], grid = new Map();
+  for (const line of net.lineList) net.lineGeometries3(line.id).forEach(({ pts, z }, gi) => {
+    for (const s of resample(pts, z)) {
+      const k = Math.floor(s.p[0] / C) + ':' + Math.floor(s.p[1] / C);
+      if (!grid.has(k)) grid.set(k, []);
+      grid.get(k).push(P.length);
+      P.push({ ...s, line, g: line.id + '#' + gi });
+    }
+    // extrémités : mêmes tests, à moins de 1,5 m (raccord) quel que soit l'angle
+    for (const e of [0, pts.length - 1]) P.push({ p: pts[e], z: z ? z[e] : 0, brg: null, line, g: line.id + '#' + gi, end: true });
+  });
+  const seen = new Set();
+  P.forEach((a, ka) => {
+    const cx = Math.floor(a.p[0] / C), cy = Math.floor(a.p[1] / C);
+    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const kb of grid.get(x + ':' + y) || []) {
+      const b = P[kb];
+      if (b.g === a.g) continue;
+      const d = dist(a.p, b.p), dz = Math.abs(a.z - b.z);
+      const key = [a.line.name, b.line.name].sort().join('/') + '@' + a.p[0].toFixed(3) + a.p[1].toFixed(3);
+      if (a.end) {
+        if (b.line === a.line && d < 1.5 && dz > 0.6 && !seen.has(key)) { seen.add(key); steps.push({ line: a.line.name, at: a.p, za: a.z, zb: b.z }); }
+        continue;
+      }
+      if (kb <= ka || d > 2) continue;
+      let da = Math.abs(a.brg - b.brg) % Math.PI; if (da > Math.PI / 2) da = Math.PI - da;
+      if (da > 0.3) continue;
+      // même ligne : toujours la même voie ; deux lignes : voie commune si l'écart est faible
+      // (au-delà, deux voies superposées : ligne 1 au-dessus du RER A)
+      if (dz > 3 && dz < (b.line === a.line ? 12 : 4) && !seen.has(key)) { seen.add(key); doubled.push({ names: [a.line.name, b.line.name].join('/'), at: a.p, za: a.z, zb: b.z }); }
+    }
+  });
+  // en gare : tous les tronçons d'une ligne arrivent au même point d'arrêt
+  for (const line of net.lineList) {
+    const at = new Map();
+    for (const p of net.byLine[line.id] || []) for (let k = 0; k < p.st.length - 1; k++) {
+      const leg = net.legPoints(p, k);
+      for (const [st, q] of [[p.st[k], leg[0]], [p.st[k + 1], leg[leg.length - 1]]]) { if (!at.has(st)) at.set(st, []); at.get(st).push(q); }
+    }
+    for (const [st, qs] of at) {
+      let far = 0; for (const a of qs) for (const b of qs) far = Math.max(far, dist(a, b));
+      if (far > 2) gaps.push(`${line.mode === 'metro' ? 'Métro' : line.mode === 'rer' ? 'RER' : 'Ligne'} ${line.name} à ${net.stations[st].name} : ${Math.round(far)} m`);
+    }
+  }
+  for (const line of net.lineList) {
+    const G = net.lineGeometries3(line.id).map(({ pts }) => pts);
+    const near = (q) => { let best = Infinity; for (const g of G) for (let i = 0; i < g.length - 1; i++) best = Math.min(best, segDist(q, g[i], g[i + 1])); return best; };
+    const done = new Set();
+    for (const p of net.byLine[line.id] || []) for (let k = 0; k < p.st.length - 1; k++) {
+      const key = [p.st[k], p.st[k + 1]].sort().join('|');
+      if (done.has(key)) continue; done.add(key);
+      const leg = net.legPoints(p, k);
+      const worst = Math.max(...resample(leg, null).filter((_, i) => i % 5 === 0).map((s) => near(s.p)));
+      if (worst > 25) offRail.push(`${line.mode === 'metro' ? 'Métro' : line.mode === 'rer' ? 'RER' : 'Ligne'} ${line.name} ${net.stations[p.st[k]].name} → ${net.stations[p.st[k + 1]].name} : ${Math.round(worst)} m`);
+    }
+  }
+}
+
 const label = { air: "en l'air sans pont OSM", sous: 'souterrain sans tunnel OSM', 'viaduc-au-sol': 'viaduc OSM, tracé au sol', 'tunnel-au-sol': 'tunnel OSM, tracé au sol' };
 let n = 0;
 for (const { line, issues, st } of report) {
@@ -220,4 +284,8 @@ if (crossings.length) {
   for (const c of crossings.slice(0, 40)) console.log(`  ${c.names} : ${c.la} ${c.za.toFixed(1)} m, ${c.lb} ${c.zb.toFixed(1)} m vers ${c.at[1].toFixed(5)}, ${c.at[0].toFixed(5)}`);
   n += crossings.length;
 }
+if (steps.length) { console.log(`\nRaccords avec une marche (voie coupée) : ${steps.length}`); for (const x of steps.slice(0, 30)) console.log(`  ${x.line} : ${x.za.toFixed(1)} m / ${x.zb.toFixed(1)} m vers ${x.at[1].toFixed(5)}, ${x.at[0].toFixed(5)}`); n += steps.length; }
+if (doubled.length) { console.log(`\nMême voie dessinée à deux hauteurs (3 m ou plus) : ${doubled.length}`); for (const x of doubled.slice(0, 30)) console.log(`  ${x.names} : ${x.za.toFixed(1)} m / ${x.zb.toFixed(1)} m vers ${x.at[1].toFixed(5)}, ${x.at[0].toFixed(5)}`); n += doubled.length; }
+if (gaps.length) { console.log(`\nGares où les voies d'une ligne ne se raccordent pas : ${gaps.length}`); for (const x of gaps.slice(0, 30)) console.log('  ' + x); n += gaps.length; }
+if (offRail.length) { console.log(`\nTrajets de trains à plus de 25 m des rails dessinés : ${offRail.length}`); for (const x of offRail.slice(0, 30)) console.log('  ' + x); n += offRail.length; }
 console.log(`\n${n} défaut(s). Stations contrôlées : ${stations}. Tracés contrôlés : ${(totalM / 1000).toFixed(0)} km, ${(100 * okM / totalM).toFixed(1)} % conformes.`);

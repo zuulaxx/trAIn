@@ -7,7 +7,7 @@
  * arrêts, le train accélère, roule à vitesse de croisière puis freine ; un TGV
  * roule plus vite sur ligne à grande vitesse que sur ligne classique.
  */
-import { Path, decodePolyline, normalize, trackAround } from './network.js';
+import { Path, decodePolyline, normalize, trackAround, distance, bearing } from './network.js';
 
 export const CATS = {
   inoui: { label: 'TGV INOUI', short: 'TGV', color: '#9B2743', text: '#ffffff' },
@@ -92,6 +92,28 @@ export function colorOf(tr) {
  * Polyligne avec une « distance-temps » : un TGV parcourt une LGV environ deux fois
  * plus vite qu'une ligne classique ; la progression en temps se répartit en conséquence.
  */
+/**
+ * Crochets retirés d'un tracé : segment court (< 400 m) qui part de travers puis revient
+ * dans l'axe (raccord du point de la gare au réseau, Paris Gare de Lyon : 30 m vers le
+ * sud-est, 110 m vers le nord-est, puis le sud-est). Un train à quai en suivait le dessin et
+ * apparaissait plié en équerre. `w` : poids de chaque segment (même indice que son départ).
+ */
+export function dejog(pts, w) {
+  const P = pts.slice(), W = w.slice();
+  const ang = (a, b) => { const d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; };
+  for (let pass = 0; pass < 3; pass++) {
+    let changed = false;
+    for (let i = 1; i + 2 < P.length; i++) {
+      const b01 = bearing(P[i - 1], P[i]), b12 = bearing(P[i], P[i + 1]), b23 = bearing(P[i + 1], P[i + 2]);
+      if (ang(b01, b23) < 30 && ang(b12, b01) > 45 && ang(b12, b23) > 45 && distance(P[i], P[i + 1]) < 400) {
+        P.splice(i, 2); W.splice(i, 2); changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  return { pts: P, w: W };
+}
+
 class WPath extends Path {
   constructor(pts, weights) {
     super(pts);
@@ -171,7 +193,38 @@ export class Mainline {
 
   /** Toutes les voies empruntées (pour le dessin) : [{ coords, lgv }]. */
   rails() {
-    return this.geo.chains.map((_, i) => ({ coords: this.chain(i), lgv: !!this.geo.lgv[i] }));
+    // voies dessinées sans les crochets retirés des trajets (dejog) : un point retiré au
+    // milieu d'une chaîne disparaît, une extrémité retirée est remplacée par le point où le
+    // trajet reprend (les chaînes restent raccordées)
+    const K = (q) => q[0] + ',' + q[1];
+    const repl = new Map(), kept = new Set();
+    for (const route of Object.values(this.geo.segs)) {
+      if (!Array.isArray(route)) continue;
+      const pts = [];
+      for (const c of route) {
+        let p = this.chain(Math.abs(c) - 1);
+        if (c < 0) p = [...p].reverse();
+        for (const q of p) { const l = pts[pts.length - 1]; if (!l || l[0] !== q[0] || l[1] !== q[1]) pts.push(q); }
+      }
+      if (pts.length < 4) { for (const q of pts) kept.add(K(q)); continue; }
+      const keep = new Set(dejog(pts, pts.slice(1).map(() => 1)).pts.map(K));
+      let next = null;
+      for (let i = pts.length - 1; i >= 0; i--) {
+        const k = K(pts[i]);
+        if (keep.has(k)) { kept.add(k); next = pts[i]; } else if (next && !repl.has(k)) repl.set(k, next);
+      }
+    }
+    return this.geo.chains.map((_, i) => {
+      const src = this.chain(i), out = [];
+      src.forEach((q, j) => {
+        const k = K(q);
+        let r = q;
+        if (!kept.has(k) && repl.has(k)) { if (j > 0 && j < src.length - 1) return; r = repl.get(k); }
+        const l = out[out.length - 1];
+        if (!l || l[0] !== r[0] || l[1] !== r[1]) out.push(r);
+      });
+      return { coords: out, lgv: !!this.geo.lgv[i] };
+    }).filter((c) => c.coords.length >= 2);
   }
 
   stationPt(uic) { const s = this.stations[uic]; return s ? [s.lon, s.lat] : null; }
@@ -202,7 +255,8 @@ export class Mainline {
       if (pa) pts.push(pa);
       if (pb) { pts.push(pb); if (pa) w.push(1); }
     }
-    const path = pts.length ? new WPath(pts, w) : null;
+    const dj = pts.length > 3 ? dejog(pts, w) : { pts, w };
+    const path = dj.pts.length ? new WPath(dj.pts, dj.w) : null;
     this._paths.set(key, path);
     return path;
   }
