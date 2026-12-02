@@ -156,6 +156,32 @@ freinage.
   après sa publication. Un arrêt imprévu n'est donc visible qu'à la version suivante
   (les données ont entre 30 s et 2 min 40 d'ancienneté, ≈ 1 min 30 en moyenne).
 
+### Statistiques de circulation
+
+En bas à gauche (au-dessus des filtres sur mobile), un petit widget compte les trains
+en circulation à l'instant : total, métros, RER, Transilien et grandes lignes. Un appui
+ouvre la fiche « En circulation » :
+- nombre de trains par mode, puis par ligne (barres, avec le nombre de trains en retard) ;
+- ponctualité des RER et Transilien : à l'heure, en retard (plus de 2 min), à l'arrêt ou
+  ralentis. Le métro n'a pas d'horaire théorique, il n'y a donc pas de retard mesurable ;
+- grandes lignes par catégorie (TGV et OUIGO, Lyria et ICE, Intercités, TER) et trains
+  en retard de plus de 5 min.
+
+Les fiches donnent aussi des chiffres sur ce qu'on regarde :
+- **ligne** : trains en circulation, à l'heure, en retard, à l'arrêt (métro : à quai,
+  entre deux stations), retard moyen, fréquence au milieu de la ligne dans chaque sens,
+  trains par destination, et sur la liste des gares les trains à quai (●) et en
+  approche (○) ;
+- **station** : trains à quai, passages annoncés dans les 10 min, trains en circulation
+  sur ses lignes, et pour chaque direction la fréquence (« toutes les 3 min ») ;
+- **gare grandes lignes** : départs et arrivées dans l'heure, trains à quai, en retard.
+
+On compte les trains tels qu'ils sont dessinés : une rame qui attend au terminus n'est
+comptée qu'une fois, deux TGV couplés forment un seul train. La fréquence est calculée
+sur les prochains passages annoncés (l'horizon des données IDFM est court, parfois deux
+ou trois passages pour le métro), et non en comptant les passages de l'heure, qui
+seraient sous-estimés.
+
 ### Me localiser et « vous êtes à bord »
 
 Le bouton flèche (en haut à droite) affiche votre position en direct (point bleu, avec
@@ -473,6 +499,7 @@ public/            site (HTML/CSS/JS, sans étape de build)
   js/stations3d.js stations 3D (quais, voûte, plaques)
   js/station-fit.js stations 3D dans les pôles : voies communes, voisines, lignes au-dessus
   js/locate.js     localisation : reconnaissance du train à bord
+  js/stats.js      statistiques de circulation (widget, fiches ligne et station)
   js/mainline.js   grandes lignes : horaires SNCF → positions, tableaux des départs
   js/mainline-models.js  maquettes 3D des TGV, Intercités, TER (compositions, livrées)
   js/main.js       carte MapLibre et interface
