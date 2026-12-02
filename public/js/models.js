@@ -16,6 +16,7 @@
  * d'instance, ce qui permet d'afficher des centaines de rames sans ralentir.
  */
 import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
+import { anchorMaterial, updateCamera } from './anchor.js';
 import { trackOffset, drivingSide, clampHead } from './tracks.js';
 import { TrackDepth } from './depth.js';
 export { clampHead };
@@ -411,15 +412,16 @@ export class TrainLayer {
       const m = {};
       for (const cab of [true, false]) {
         const tex = makeTexture(spec, cab, ringOf(spec.profile));
-        const paint = new THREE.InstancedMesh(bodyGeometry(spec, cab), new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide }), MAX);
+        // rames dessinées au-dessus de leur position sur la carte, à la profondeur de leur voie (cf. anchor.js)
+        const paint = new THREE.InstancedMesh(bodyGeometry(spec, cab), anchorMaterial(new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide }), 'instance'), MAX);
         paint.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX * 3), 3);
-        const fixed = new THREE.InstancedMesh(fixedGeometry(spec, cab, spec.pantograph && !cab), new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), MAX);
+        const fixed = new THREE.InstancedMesh(fixedGeometry(spec, cab, spec.pantograph && !cab), anchorMaterial(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), 'instance'), MAX);
         for (const x of [paint, fixed]) { x.frustumCulled = false; x.count = 0; x.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.scene.add(x); }
         m[cab ? 'cab' : 'mid'] = { paint, fixed };
       }
       const lg = lightsGeometry(spec);
-      m.head = new THREE.InstancedMesh(lg, new THREE.MeshBasicMaterial({ color: 0xfffbe0, side: THREE.DoubleSide }), MAX);
-      m.tail = new THREE.InstancedMesh(lg, new THREE.MeshBasicMaterial({ color: 0xff1a1a, side: THREE.DoubleSide }), MAX);
+      m.head = new THREE.InstancedMesh(lg, anchorMaterial(new THREE.MeshBasicMaterial({ color: 0xfffbe0, side: THREE.DoubleSide }), 'instance'), MAX);
+      m.tail = new THREE.InstancedMesh(lg, anchorMaterial(new THREE.MeshBasicMaterial({ color: 0xff1a1a, side: THREE.DoubleSide }), 'instance'), MAX);
       for (const x of [m.head, m.tail]) { x.frustumCulled = false; x.count = 0; this.scene.add(x); }
       this.meshes[mode] = m;
     }
@@ -533,6 +535,7 @@ export class TrainLayer {
     const l = new THREE.Matrix4().makeTranslation(this.origin.x, this.origin.y, this.origin.z)
       .scale(new THREE.Vector3(this.scale, -this.scale, this.scale));
     this.camera.projectionMatrix = m.multiply(l);
+    updateCamera(this.camera.projectionMatrix);
     this.renderer.resetState();
     // Les rames passent souvent sous les bâtiments (souterrain) : rames et voies en
     // relief sont dessinées par-dessus la carte (vue « en transparence »), en gardant

@@ -16,10 +16,12 @@
 import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
 import { RAIL_PX } from './tracks.js';
 import { StationLayer } from './stations3d.js';
+import { U_CAM, GLSL as ANCHOR_GLSL } from './anchor.js';
 
 /* global maplibregl */
 
 const VERT = `
+${ANCHOR_GLSL}
 attribute vec2 aN;      // normale (avec facteur d'onglet) dans le plan
 attribute vec3 aP;      // voie (-1 / +1), bord (-1 / +1), haut (1) ou sol (0)
 attribute float aZ;     // altitude réelle (m)
@@ -37,7 +39,10 @@ void main() {
   vec2 xy = position.xy + aN * (off + aP.y * hw);
   float z = aZ * uZ * aP.z;
   vColor = color; vT = aP.z; vZ = aZ;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(xy, z, 1.0);
+  // dessinée au-dessus de sa position sur la carte, à sa profondeur (cf. anchor.js)
+  vec4 w = modelMatrix * vec4(xy, z, 1.0);
+  w.xyz = anchorRay(w.xyz, w.z);
+  gl_Position = projectionMatrix * viewMatrix * w;
 }`;
 
 const FRAG_RAIL = `
@@ -61,14 +66,14 @@ export class TrackDepth {
     // origine fixe (Paris) : géométrie en unités ≈ mètres, précision du float32 suffisante
     this.O = maplibregl.MercatorCoordinate.fromLngLat([2.3488, 48.8534], 0);
     this.K = 1 / this.O.meterInMercatorCoordinateUnits();
-    this.uniforms = { uK: { value: 1 }, uZ: { value: 1 }, uExtra: { value: 0 } };
+    this.uniforms = { uK: { value: 1 }, uZ: { value: 1 }, uExtra: { value: 0 }, uCam: U_CAM };
     const common = { vertexShader: VERT, side: THREE.DoubleSide };
     this.matCasing = new THREE.ShaderMaterial({ ...common, fragmentShader: FRAG_RAIL, transparent: false, depthWrite: false,
       uniforms: { ...this.uniforms, uExtra: { value: 1.6 }, uTint: { value: new THREE.Color('#ffffff') }, uTintAmt: { value: 1 }, uAlpha: { value: 1 } } });
     this.matRail = new THREE.ShaderMaterial({ ...common, fragmentShader: FRAG_RAIL,
       uniforms: { ...this.uniforms, uTint: { value: new THREE.Color('#ffffff') }, uTintAmt: { value: 0 }, uAlpha: { value: 1 } } });
     // les uniformes partagés (uK, uZ) sont les mêmes objets dans les trois matériaux
-    for (const m of [this.matCasing, this.matRail]) { m.uniforms.uK = this.uniforms.uK; m.uniforms.uZ = this.uniforms.uZ; }
+    for (const m of [this.matCasing, this.matRail]) { m.uniforms.uK = this.uniforms.uK; m.uniforms.uZ = this.uniforms.uZ; m.uniforms.uCam = U_CAM; }
     this.byLine = new Map();
     for (const line of net.lineList) this.buildLine(line);
     // stations en 3D (quais, voûte…), reconstruites pour la zone visible
