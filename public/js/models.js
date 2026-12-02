@@ -16,7 +16,6 @@
  * d'instance, ce qui permet d'afficher des centaines de rames sans ralentir.
  */
 import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
-import { anchorMaterial, updateCamera } from './anchor.js';
 import { trackOffset, drivingSide, clampHead } from './tracks.js';
 import { TrackDepth } from './depth.js';
 export { clampHead };
@@ -54,11 +53,18 @@ export function exaggeration(zoom) {
 }
 
 /**
- * Exagération verticale des altitudes (souterrain, viaduc) : un peu moins que la hauteur
- * des rames, pour que deux lignes à 7 m l'une de l'autre restent bien séparées sans
- * plonger trop loin sous la surface.
+ * Exagération des profondeurs (souterrain) : deux lignes à 7 m l'une de l'autre restent
+ * séparées, sans plonger trop loin sous la surface (×3 au plus : au-delà, une voie
+ * souterraine se voit trop loin de sa rue quand la carte est inclinée).
  */
-export function verticalScale(zoom) { return exaggeration(zoom).w * 0.85; }
+export function verticalScale(zoom) { return Math.min(3, exaggeration(zoom).w * 0.85); }
+
+/**
+ * Altitude affichée (m) d'une voie : hauteur réelle au-dessus du sol (viaducs, à la même
+ * échelle que les immeubles 3D de la carte, sur lesquels ils s'appuient), profondeur
+ * exagérée de vz sous le sol.
+ */
+export function shownZ(z, vz) { return z > 0 ? z : z * vz; }
 
 /** Longueur affichée des rames par mode (m), pour l'espacement entre trains. */
 export function visualLengths(zoom) {
@@ -412,16 +418,15 @@ export class TrainLayer {
       const m = {};
       for (const cab of [true, false]) {
         const tex = makeTexture(spec, cab, ringOf(spec.profile));
-        // rames dessinées au-dessus de leur position sur la carte, à la profondeur de leur voie (cf. anchor.js)
-        const paint = new THREE.InstancedMesh(bodyGeometry(spec, cab), anchorMaterial(new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide }), 'instance'), MAX);
+        const paint = new THREE.InstancedMesh(bodyGeometry(spec, cab), new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide }), MAX);
         paint.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX * 3), 3);
-        const fixed = new THREE.InstancedMesh(fixedGeometry(spec, cab, spec.pantograph && !cab), anchorMaterial(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), 'instance'), MAX);
+        const fixed = new THREE.InstancedMesh(fixedGeometry(spec, cab, spec.pantograph && !cab), new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), MAX);
         for (const x of [paint, fixed]) { x.frustumCulled = false; x.count = 0; x.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.scene.add(x); }
         m[cab ? 'cab' : 'mid'] = { paint, fixed };
       }
       const lg = lightsGeometry(spec);
-      m.head = new THREE.InstancedMesh(lg, anchorMaterial(new THREE.MeshBasicMaterial({ color: 0xfffbe0, side: THREE.DoubleSide }), 'instance'), MAX);
-      m.tail = new THREE.InstancedMesh(lg, anchorMaterial(new THREE.MeshBasicMaterial({ color: 0xff1a1a, side: THREE.DoubleSide }), 'instance'), MAX);
+      m.head = new THREE.InstancedMesh(lg, new THREE.MeshBasicMaterial({ color: 0xfffbe0, side: THREE.DoubleSide }), MAX);
+      m.tail = new THREE.InstancedMesh(lg, new THREE.MeshBasicMaterial({ color: 0xff1a1a, side: THREE.DoubleSide }), MAX);
       for (const x of [m.head, m.tail]) { x.frustumCulled = false; x.count = 0; this.scene.add(x); }
       this.meshes[mode] = m;
     }
@@ -480,8 +485,8 @@ export class TrainLayer {
         const Fg = along(fd), Bg = along(bd);
         const F = toLocal(...Fg), B = toLocal(...Bg);
         // altitude de la voie sous chaque bout de voiture (souterrain, viaduc, rampes)
-        const zF = this.elevAt ? this.elevAt(line.id, Fg[0], Fg[1]) * vz : 0;
-        const zB = this.elevAt ? this.elevAt(line.id, Bg[0], Bg[1]) * vz : 0;
+        const zF = this.elevAt ? shownZ(this.elevAt(line.id, Fg[0], Fg[1]), vz) : 0;
+        const zB = this.elevAt ? shownZ(this.elevAt(line.id, Bg[0], Bg[1]), vz) : 0;
         // chaque sens sur sa voie (voies dessinées en parallèle, cf. tracks.js)
         { const dx = F[0] - B[0], dy = F[1] - B[1], n = Math.hypot(dx, dy) || 1, off = sideOff;
           const rx = (dy / n) * off, ry = (-dx / n) * off;
@@ -535,7 +540,6 @@ export class TrainLayer {
     const l = new THREE.Matrix4().makeTranslation(this.origin.x, this.origin.y, this.origin.z)
       .scale(new THREE.Vector3(this.scale, -this.scale, this.scale));
     this.camera.projectionMatrix = m.multiply(l);
-    updateCamera(this.camera.projectionMatrix);
     this.renderer.resetState();
     // Les rames passent souvent sous les bâtiments (souterrain) : rames et voies en
     // relief sont dessinées par-dessus la carte (vue « en transparence »), en gardant

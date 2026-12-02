@@ -241,12 +241,8 @@ En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur rée
   et 9 à République) ;
 - la hauteur est exagérée comme la taille des rames, pour que les proportions restent
   justes ;
-- **ancrées sur la carte** : voies, stations et rames souterraines ou sur viaduc sont
-  dessinées exactement au-dessus de leur position réelle, quels que soient le zoom,
-  l'inclinaison, l'orientation et la partie de la carte affichée (sans cela, l'altitude
-  exagérée les ferait glisser de 20 à 90 px sur le fond de carte en perspective). Elles
-  gardent leur profondeur : une ligne passe toujours au-dessus ou au-dessous d'une autre.
-  Étiquettes et zones de clic des rames restent à leur position réelle (`js/anchor.js`) ;
+- l'étiquette et la zone de clic d'une rame souterraine suivent la rame dessinée, même
+  carte inclinée ;
 - **raccords en gare** : les tronçons se rejoignent sur la voie réelle, au milieu du quai
   réel quand OpenStreetMap le connaît (environ 600 arrêts), sinon au plus près du point
   de la gare. Plus d'« éperon » vers le centre de la station, ni de rame qui pivote à
@@ -500,7 +496,6 @@ public/            site (HTML/CSS/JS, sans étape de build)
   js/live.js       moteur temps réel : horaires → positions, prochains passages
   js/models.js     maquettes 3D des rames (posées à la hauteur de la voie)
   js/depth.js      voies en relief : souterrain et viaduc
-  js/anchor.js     ancrage de la 3D sur la carte (même place à l'écran qu'au sol)
   js/stations3d.js stations 3D (quais, voûte, plaques)
   js/station-fit.js stations 3D dans les pôles : voies communes, voisines, lignes au-dessus
   js/locate.js     localisation : reconnaissance du train à bord

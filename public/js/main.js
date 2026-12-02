@@ -1,7 +1,7 @@
 import { Network, distance } from './network.js';
 import { LiveState, STATUS } from './live.js';
 import { vehicleIcon, arrowIcon, badgeHTML, tagIcon, glIcon, glBadgeHTML } from './icons.js';
-import { TrainLayer, footprint, visualLengths } from './models.js';
+import { TrainLayer, footprint, visualLengths, verticalScale, shownZ } from './models.js';
 import { railOffsetExpr, RAIL_PX } from './tracks.js';
 import { Mainline, CATS, BRANDS } from './mainline.js';
 import { MainlineLayer, glFootprint, consistSVG } from './mainline-models.js';
@@ -358,6 +358,20 @@ function certainRadius(s, kind) {
   return Math.round(Math.max(min, Math.min(max, r)));
 }
 
+/**
+ * Point au sol que l'on voit au même endroit de l'écran qu'un point en altitude : une
+ * rame souterraine est dessinée plus bas quand la carte est inclinée, son étiquette et
+ * sa zone de clic (couches MapLibre, au sol) sont placées là où on la voit.
+ */
+function screenGround(M, ll, alt) {
+  const m = maplibregl.MercatorCoordinate.fromLngLat(ll, alt);
+  const x = M[0] * m.x + M[4] * m.y + M[8] * m.z + M[12], y = M[1] * m.x + M[5] * m.y + M[9] * m.z + M[13], w = M[3] * m.x + M[7] * m.y + M[11] * m.z + M[15];
+  if (w <= 1e-9) return ll;
+  const t = map.transform;
+  const g = map.unproject([((x / w + 1) / 2) * t.width, ((1 - y / w) / 2) * t.height]);
+  return Number.isFinite(g.lng) ? [g.lng, g.lat] : ll;
+}
+
 let lastUpdate = 0;
 function updateVehicles(force = false) {
   if (!live || !map.getSource('vehicles')) return;
@@ -373,8 +387,10 @@ function updateVehicles(force = false) {
   const trains3d = [];
   let selPos = null;
   // zone visible (élargie) : on ne construit les maquettes que là où on regarde
-  let bounds = null;
+  let bounds = null, M = null;
+  const vz = verticalScale(zoom);
   if (models) {
+    M = map.transform.customLayerMatrix();
     const b = map.getBounds();
     const dx = (b.getEast() - b.getWest()) * 0.25, dy = (b.getNorth() - b.getSouth()) * 0.25;
     bounds = [b.getWest() - dx, b.getSouth() - dy, b.getEast() + dx, b.getNorth() + dy];
@@ -394,9 +410,10 @@ function updateVehicles(force = false) {
     const halo = isSel ? 'sel' : s.stopped ? 'stop' : s.delay >= 120 ? 'delay' : '';
     const props = { id: j.id, line: j.line, mode: line.mode };
     const inView = models && s.lon > bounds[0] && s.lon < bounds[2] && s.lat > bounds[1] && s.lat < bounds[3];
-    // rames souterraines ou sur viaduc : dessinées au-dessus de leur position sur la carte
-    // (cf. anchor.js), étiquette et zone de clic restent donc à leur position réelle
-    s.view = [s.lon, s.lat];
+    // rame en souterrain ou sur viaduc (vue 3D) : étiquette et clic là où elle est dessinée
+    const alt = inView ? shownZ(net.elevAt(j.line, s.lon, s.lat), vz) : 0;
+    const lift = Math.abs(alt) > 0.5 ? (ll) => screenGround(M, ll, alt) : null;
+    s.view = lift ? lift([s.lon, s.lat]) : [s.lon, s.lat];
     if (isAb) loc.trainPos = s.view;
     features.push({
       type: 'Feature',
@@ -411,7 +428,7 @@ function updateVehicles(force = false) {
     if (inView && (!highlight || j.line === highlight)) {
       trains3d.push({ s, line, selected: isSel });
       const fp = footprint(s, line, zoom);
-      hits.push({ type: 'Feature', properties: props, geometry: { type: 'Polygon', coordinates: [fp] } });
+      hits.push({ type: 'Feature', properties: props, geometry: { type: 'Polygon', coordinates: [lift ? fp.map(lift) : fp] } });
     }
   }
   // Grandes lignes
