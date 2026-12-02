@@ -316,7 +316,7 @@ En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur rée
 ### Quota de l'API PRIM
 
 La clé PRIM gratuite autorise **1000 appels par jour**. Un seul appel renvoie tout le
-réseau (≈ 57 Mo, filtré en flux).
+réseau (≈ 10 Mo, filtré en flux ; `LineRef=ALL`, sans quoi PRIM répond une liste vide).
 
 IDFM ne régénère ce flux que **toutes les 2 minutes**, aux minutes paires (il est servi
 ≈ 15 s plus tard) : l'appeler entre deux régénérations renvoie exactement les mêmes données.
@@ -353,10 +353,10 @@ Le site utilise deux services gratuits :
 
 ```
 Visiteurs ──► Cloudflare Worker (gratuit)  ──►  Serveur temps réel sur Render (gratuit)  ──►  API PRIM IDFM
-              pages du site + cache 10 s         clé PRIM secrète, flux de 57 Mo trié
+              pages du site + cache 10 s         clé PRIM secrète, flux de 10 Mo trié
 ```
 
-- **Render** fait le travail lourd : il interroge IDFM et trie le flux de 57 Mo. Il
+- **Render** fait le travail lourd : il interroge IDFM et trie le flux de 10 Mo. Il
   récupère aussi le temps réel SNCF (≈ 14 Mo toutes les 95 s, sans clé ni quota) et le
   fusionne avec les horaires grandes lignes (`/api/gl`, ≈ 30 Ko). L'offre gratuite
   de Cloudflare ne le permet pas (10 ms de calcul maximum).
