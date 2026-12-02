@@ -1928,7 +1928,9 @@ function renderSpeed(note) {
       case 'ok': state = 'ok'; val = String(r.kmh); txt = pm; break;
       case 'stale': state = 'stale'; val = String(r.kmh); txt = 'Signal GPS faible…'; break;
       case 'imprecise': state = 'none'; txt = 'GPS trop imprécis'; break;
-      case 'nodoppler': state = 'none'; txt = 'Vitesse GPS non fournie'; break;
+      // le GPS ne donne la vitesse qu'en mouvement, avec le signal des satellites (iPhone :
+      // vitesse « invalide » à l'arrêt ou à l'intérieur, position par le Wi-Fi)
+      case 'nodoppler': state = 'wait'; txt = 'En attente de mouvement'; break;
       case 'lost': state = 'none'; txt = 'Pas de signal GPS'; break;
       default: state = 'wait'; txt = 'Recherche du GPS…';
     }
@@ -1937,7 +1939,7 @@ function renderSpeed(note) {
   b.setAttribute('aria-pressed', String(spd.watch != null));
   b.querySelector('.sp-val').textContent = val;
   b.querySelector('.sp-note').textContent = txt;
-  const why = { imprecise: ' (pas de GPS précis : ordinateur, intérieur)', lost: ' (métro souterrain, tunnel, intérieur)' };
+  const why = { imprecise: ' (pas de GPS précis : ordinateur, intérieur)', lost: ' (métro souterrain, tunnel, intérieur)', nodoppler: ' : le GPS ne mesure la vitesse qu\'en mouvement, dehors (à l\'arrêt ou à l\'intérieur, le téléphone n\'en donne pas)' };
   b.title = spd.watch == null ? 'Compteur de vitesse (GPS) : toucher pour l\'activer' : `Vitesse de déplacement d'après le GPS${state === 'ok' ? '' : ' · ' + txt + (why[spd.meter.read(Date.now() / 1000).status] || '')} · toucher pour arrêter`;
   b.setAttribute('aria-label', state === 'ok' || state === 'stale' ? `Vitesse : ${val} kilomètres par heure, ${txt}` : `Compteur de vitesse : ${txt}`);
 }
