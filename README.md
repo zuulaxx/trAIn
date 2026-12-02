@@ -239,8 +239,13 @@ En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur rée
   Une ligne passe au-dessus ou au-dessous d'une autre comme dans la réalité (par exemple
   le RER B sous le RER C et la ligne 4 à Saint-Michel, la ligne 11 sous les lignes 3, 5, 8
   et 9 à République) ;
-- la hauteur est exagérée comme la taille des rames, pour que les proportions restent
-  justes ;
+- **viaducs à leur hauteur réelle**, à la même échelle que les immeubles 3D de la carte :
+  les voies en hauteur reposent sur un tablier et des piliers jusqu'au sol (coupés à
+  l'entrée des tunnels), et les stations aériennes (Glacière, Corvisart, Chevaleret…)
+  sur une dalle, une poutre de rive et des piliers. Aucune voie ne flotte dans le vide ;
+- **profondeur exagérée sous le sol** (×3 au plus) : deux lignes à 7 m l'une de l'autre
+  restent bien séparées, sans que les tunnels se voient trop loin de leur rue quand la
+  carte est inclinée ;
 - l'étiquette et la zone de clic d'une rame souterraine suivent la rame dessinée, même
   carte inclinée ;
 - **raccords en gare** : les tronçons se rejoignent sur la voie réelle, au milieu du quai

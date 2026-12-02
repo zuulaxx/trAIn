@@ -95,7 +95,7 @@ export class TrackDepth {
     this.matRail = new THREE.ShaderMaterial({ ...common, fragmentShader: FRAG_RAIL,
       uniforms: { ...this.uniforms, uTint: { value: new THREE.Color('#ffffff') }, uTintAmt: { value: 0 }, uAlpha: { value: 1 } } });
     this.matStruct = new THREE.ShaderMaterial({ vertexShader: VERT_STRUCT, fragmentShader: FRAG_STRUCT, side: THREE.DoubleSide,
-      uniforms: { uK: this.uniforms.uK, uColor: { value: new THREE.Color('#bdb6aa') } } });
+      uniforms: { uK: this.uniforms.uK, uColor: { value: new THREE.Color().setStyle('#c9c2b6', THREE.LinearSRGBColorSpace) } } }); // pierre claire (le shader écrit en sRGB, comme les voies)
     // les uniformes partagés (uK, uZ) sont les mêmes objets dans les trois matériaux
     for (const m of [this.matCasing, this.matRail]) { m.uniforms.uK = this.uniforms.uK; m.uniforms.uZ = this.uniforms.uZ; }
     this.byLine = new Map();
@@ -203,12 +203,23 @@ export class TrackDepth {
   viaduct(L, Z, N, vpush, vquad) {
     const n = L.length;
     const T = L.map((p, i) => norm([L[Math.min(n - 1, i + 1)][0] - L[Math.max(0, i - 1)][0], L[Math.min(n - 1, i + 1)][1] - L[Math.max(0, i - 1)][1]]));
-    // tablier : rives (de la voie à THICK m dessous) et sous-face, là où la voie est en l'air
+    // tablier : rives (de la voie à THICK m dessous) et sous-face, là où la voie est en
+    // l'air ; coupé là où elle passe sous le sol (rampe vers un tunnel : pas de dalle au
+    // sol au-dessus des voies souterraines)
+    const UP = 0.3;
     for (let i = 0; i < n - 1; i++) {
-      if (Z[i] <= 0.3 && Z[i + 1] <= 0.3) continue;
-      const seg = (j, x, drop, sh) => vpush(L[j], N[j], T[j], [x, 0, 1], Math.max(0, Z[j]), drop, sh);
-      for (const x of [-DECK, DECK]) vquad(seg(i, x, 0, 0.92), seg(i + 1, x, 0, 0.92), seg(i + 1, x, THICK, 0.92), seg(i, x, THICK, 0.92));
-      vquad(seg(i, -DECK, THICK, 0.7), seg(i + 1, -DECK, THICK, 0.7), seg(i + 1, DECK, THICK, 0.7), seg(i, DECK, THICK, 0.7));
+      const za = Z[i], zb = Z[i + 1];
+      if (za <= UP && zb <= UP) continue;
+      let A = { p: L[i], n: N[i], t: T[i], z: za }, B = { p: L[i + 1], n: N[i + 1], t: T[i + 1], z: zb };
+      if (za <= UP || zb <= UP) {
+        const f = (UP - za) / (zb - za);
+        const t = norm([L[i + 1][0] - L[i][0], L[i + 1][1] - L[i][1]]);
+        const X = { p: [L[i][0] + (L[i + 1][0] - L[i][0]) * f, L[i][1] + (L[i + 1][1] - L[i][1]) * f], n: [t[1], -t[0]], t, z: UP };
+        if (za <= UP) A = X; else B = X;
+      }
+      const v = (E, x, drop, sh) => vpush(E.p, E.n, E.t, [x, 0, 1], E.z, drop, sh);
+      for (const x of [-DECK, DECK]) vquad(v(A, x, 0, 0.92), v(B, x, 0, 0.92), v(B, x, THICK, 0.92), v(A, x, THICK, 0.92));
+      vquad(v(A, -DECK, THICK, 0.7), v(B, -DECK, THICK, 0.7), v(B, DECK, THICK, 0.7), v(A, DECK, THICK, 0.7));
     }
     // piliers, espacés le long de la portion (m), là où le tablier passe assez haut
     let s0 = 0, next = PIER_EVERY / 2;
