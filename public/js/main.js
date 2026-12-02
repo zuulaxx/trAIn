@@ -495,7 +495,7 @@ function updateVehicles(force = false) {
     else if (now - (loc.aboardSeen || now) > 30) endAboard('Votre train n\'est plus sur la carte (terminus ?) : suivi arrêté.');
     else loc.aboardSeen ||= now;
   }
-  if (loc.state !== 'off') placeMarker();
+  if (markerWanted()) placeMarker();
   map.getSource('vehicles').setData({ type: 'FeatureCollection', features });
   map.getSource('veh-hit').setData({ type: 'FeatureCollection', features: hits });
   trainLayer.visible = models;
@@ -1551,6 +1551,7 @@ function setLocState(st) {
 function locStart() {
   if (!('geolocation' in navigator)) { toast('La localisation n\'est pas disponible sur cet appareil.', true); return; }
   setLocState('wait');
+  compassStart();
   loc.watch = navigator.geolocation.watchPosition(onFix, onFixError, { enableHighAccuracy: true, maximumAge: 2000, timeout: 25000 });
 }
 
@@ -1564,6 +1565,7 @@ function locStop() {
   loc.marker = null;
   if (wasFollowing) follow = false;
   setLocState('off');
+  if (!markerWanted()) compassStop();
   renderPanel(true);
 }
 
@@ -1716,7 +1718,51 @@ function zoneRadius(s, kind) {
   return s.gps ? Math.round(Math.max(20, Math.min(loc.fix?.acc || 50, 120))) : certainRadius(s, kind);
 }
 
-/** Point bleu « vous êtes ici » (sur le train, en gris, quand le GPS ne capte plus à bord). */
+/** Le point de position est affiché : localisation ou compteur de vitesse actifs. */
+const markerWanted = () => loc.state !== 'off' || spd.watch != null;
+
+/**
+ * Boussole du téléphone (sens dans lequel on le tient), pour le cône de direction à l'arrêt.
+ * iPhone : autorisation demandée au premier appui (bouton localisation ou vitesse) ;
+ * Android : orientation absolue. Lissée pour ne pas trembler.
+ */
+const compass = { heading: null, acc: null, t: 0, on: false, raf: 0 };
+function onOrient(e) {
+  let h = null;
+  if (Number.isFinite(e.webkitCompassHeading)) { h = e.webkitCompassHeading; compass.acc = e.webkitCompassAccuracy; }
+  else if ((e.absolute || e.type === 'deviceorientationabsolute') && Number.isFinite(e.alpha)) h = 360 - e.alpha;
+  if (h == null) return;
+  h = (h + (screen.orientation?.angle ?? window.orientation ?? 0) + 360) % 360; // téléphone en paysage
+  if (compass.heading == null) compass.heading = h;
+  else { const d = ((h - compass.heading + 540) % 360) - 180; compass.heading = (compass.heading + 0.25 * d + 360) % 360; }
+  compass.t = performance.now();
+  if (!compass.raf && loc.marker) compass.raf = requestAnimationFrame(() => { compass.raf = 0; placeMarker(); });
+}
+function compassStart() {
+  if (compass.on || typeof window.DeviceOrientationEvent === 'undefined') return;
+  const listen = () => {
+    compass.on = true;
+    if ('ondeviceorientationabsolute' in window) window.addEventListener('deviceorientationabsolute', onOrient);
+    else window.addEventListener('deviceorientation', onOrient);
+  };
+  // iPhone : à demander pendant l'appui de l'utilisateur
+  // (si la demande échoue, on écoute quand même : sans autorisation, rien n'arrive)
+  if (typeof DeviceOrientationEvent.requestPermission === 'function') DeviceOrientationEvent.requestPermission().then(listen, listen);
+  else listen();
+}
+function compassStop() {
+  if (!compass.on) return;
+  window.removeEventListener('deviceorientationabsolute', onOrient);
+  window.removeEventListener('deviceorientation', onOrient);
+  Object.assign(compass, { on: false, heading: null, t: 0 });
+}
+
+/**
+ * Point « vous êtes ici », comme dans Google Maps ou Plans : point bleu, cercle de précision
+ * (plus large et plus clair quand la position est imprécise), cône de direction : sens de
+ * déplacement quand on roule, boussole du téléphone à l'arrêt. À bord sans GPS (souterrain) :
+ * point gris sur le train.
+ */
 function placeMarker() {
   const fresh = gpsFresh();
   let ll = null, acc = 0, est = false;
@@ -1734,11 +1780,20 @@ function placeMarker() {
   const mpp = (40075016.686 * Math.cos(ll[1] * Math.PI / 180)) / (512 * Math.pow(2, map.getZoom()));
   loc.el.style.setProperty('--acc', Math.min(600, acc / mpp).toFixed(1) + 'px');
   loc.el.classList.toggle('est', est);
+  loc.el.classList.toggle('weak', !est && acc > 30); // position imprécise (Wi-Fi, intérieur…)
   loc.el.classList.toggle('stale', !est && !!loc.fix && nowSec() - loc.fix.t > 60);
-  const h = loc.fix?.heading;
-  const hd = !est && Number.isFinite(h) && loc.fix.speed > 1;
-  loc.el.classList.toggle('hd', hd);
-  if (hd) loc.marker.setRotation(h);
+  // direction : cap GPS en mouvement (fiable au-delà de ≈ 5 km/h), sinon boussole récente
+  const f = loc.fix;
+  const moving = !est && f && Number.isFinite(f.heading) && f.speed > 1.4 && nowSec() - f.t < 10;
+  const comp = compass.heading != null && performance.now() - compass.t < 3000;
+  const h = moving ? f.heading : comp ? compass.heading : null;
+  loc.el.classList.toggle('hd', h != null);
+  if (h != null) {
+    // cône plus étroit pour un cap de déplacement, plus large si la boussole est imprécise
+    const w = moving ? 50 : Math.min(110, Math.max(60, (compass.acc > 0 ? compass.acc * 2 : 70)));
+    loc.el.style.setProperty('--cw', w + 'deg');
+    loc.marker.setRotation(h);
+  } else loc.marker.setRotation(0);
 }
 
 /** Bandeau « Vous êtes à bord » des fiches train. */
@@ -1920,6 +1975,7 @@ function speedStart() {
   if (!('geolocation' in navigator)) { renderSpeed('Pas de GPS sur cet appareil'); return; }
   spd.meter.reset();
   spd.denied = false;
+  compassStart();
   spd.watch = navigator.geolocation.watchPosition(onSpeedFix, onSpeedError, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
   clearInterval(spd.timer);
   spd.timer = setInterval(() => renderSpeed(), 1000);
@@ -1931,6 +1987,8 @@ function speedStop() {
   if (spd.watch != null) navigator.geolocation.clearWatch(spd.watch);
   clearInterval(spd.timer);
   spd.watch = spd.timer = null;
+  // plus de point de position si la localisation n'est pas activée par ailleurs
+  if (loc.state === 'off') { loc.fix = null; loc.marker?.remove(); loc.marker = null; compassStop(); }
   try { localStorage.removeItem(SPEED_PREF); } catch { /* stockage indisponible */ }
   renderSpeed();
 }
@@ -1941,6 +1999,12 @@ function onSpeedFix(p) {
   // sur certains Android) ou d'une position mise en cache
   spd.meter.push({ t: Date.now() / 1000, acc: c.accuracy, speed: c.speed });
   renderSpeed();
+  // point de position aussi avec le seul compteur de vitesse (sans « Me localiser »)
+  if (loc.watch == null) {
+    const lag = Math.max(0, Math.min(30, (Date.now() - p.timestamp) / 1000));
+    loc.fix = { t: nowSec() - lag, lon: c.longitude, lat: c.latitude, acc: c.accuracy || 999, speed: c.speed, heading: c.heading };
+    placeMarker();
+  }
 }
 
 function onSpeedError(e) {
@@ -1989,7 +2053,7 @@ $('#speed').addEventListener('click', () => (spd.watch == null ? speedStart() : 
 
 // aide au débogage depuis la console
 window.trAIn = {
-  map, trainLayer, speed: spd, renderSpeed: () => renderSpeed(), get loc() { return loc; }, get gl() { return gl; }, get live() { return live; }, get net() { return net; }, showGlStation: (u) => showGlStation(u),
+  map, trainLayer, speed: spd, renderSpeed: () => renderSpeed(), get loc() { return loc; }, get compass() { return compass; }, get gl() { return gl; }, get live() { return live; }, get net() { return net; }, showGlStation: (u) => showGlStation(u),
   pickGl: (cat = 'inoui') => {
     const x = gl?.positions(nowSec()).find((y) => y.tr.cat === cat && y.s.kind === 'moving' && y.units > 1) || gl?.positions(nowSec()).find((y) => y.tr.cat === cat && y.s.kind === 'moving');
     if (x) showGlTrain(x.tr.id);

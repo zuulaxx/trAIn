@@ -64,6 +64,21 @@ changent pas.
   - respect des réglages « réduire la transparence », « augmenter le contraste » et
     « réduire les animations ».
 
+### Votre position sur la carte
+
+Dès que la localisation est activée (bouton flèche, compteur de vitesse, ou à bord d'un
+train), votre position s'affiche comme dans Google Maps ou Plans :
+
+- **point bleu** à l'endroit où vous êtes ;
+- **cercle de précision** autour : la zone où vous vous trouvez à coup sûr. Quand la
+  position est imprécise (à l'intérieur, par le Wi-Fi), le cercle est plus large et plus
+  clair, et le point plus pâle ;
+- **cône de direction** : vers où vous allez quand vous vous déplacez (cap du GPS), vers où
+  vous tenez le téléphone à l'arrêt (boussole ; sur iPhone, l'accès à l'orientation est
+  demandé au premier appui). Plus large si la boussole est imprécise ;
+- **point gris** sur le train quand vous êtes à bord et que le GPS ne capte plus
+  (souterrain) : position estimée d'après le temps réel.
+
 ### Compteur de vitesse
 
 En bas de l'écran (ordinateur et téléphone), un compteur donne la **vitesse réelle de
