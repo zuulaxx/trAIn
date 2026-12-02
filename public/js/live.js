@@ -396,10 +396,19 @@ export class LiveState {
    */
   uncertainty(j, s, now, stopped) {
     const c = j.route[s.kind === 'station' && s.idx != null ? s.idx : s.next ?? 0] || j.route[j.route.length - 1];
-    const age = Math.max(0, now - (j.rec ?? this.sourceAt ?? this.fetchedAt));
-    let unc = Math.hypot(c?.sig ?? 20, 0.12 * age);
+    // âge de l'information : celui du flux IDFM reçu (la course y figure, avec ses heures
+    // les plus récentes). L'heure de mise à jour de la course par l'exploitant
+    // (RecordedAtTime) n'avance que si les heures changent : un train à l'heure garde
+    // celle de la publication de l'horaire, parfois 13 h plus tôt. Elle dit seulement si
+    // la course est suivie de près (mise à jour récente) ou roule sur son horaire prévu.
+    const feed = this.sourceAt ?? this.fetchedAt;
+    const age = Math.max(0, now - feed);
+    const recAge = j.rec != null ? Math.max(0, feed - j.rec) : null;
+    const signal = !!c?.prox || c?.status === STATUS.ARRIVED;
+    const planned = !signal && recAge != null && recAge > 1200;
+    let unc = Math.hypot(c?.sig ?? 20, 0.12 * Math.max(age, Math.min(recAge ?? 0, 600)));
     if (stopped) unc += Math.min(600, now - s.heldSince);
-    return { unc: Math.round(unc), age: Math.round(age), signal: !!c?.prox || c?.status === STATUS.ARRIVED };
+    return { unc: Math.round(unc), age: Math.round(age), recAge: recAge == null ? null : Math.round(recAge), planned, signal };
   }
 
   /**

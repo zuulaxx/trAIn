@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Icône d'application trAIn : pleine page (iOS et Android arrondissent eux-mêmes les coins) -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#17407a"/>
+      <stop offset="1" stop-color="#0b1f3a"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a5ea8"/>
+      <stop offset="1" stop-color="#12305c"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <g transform="translate(0 18)">
+  <rect x="136" y="84" width="240" height="252" rx="64" fill="#ffffff"/>
+  <rect x="172" y="128" width="168" height="92" rx="22" fill="url(#glass)"/>
+  <rect x="236" y="104" width="40" height="10" rx="5" fill="#ffbe00"/>
+  <circle cx="194" cy="276" r="21" fill="#12305c"/>
+  <circle cx="318" cy="276" r="21" fill="#12305c"/>
+  <circle cx="194" cy="276" r="9" fill="#ffbe00"/>
+  <circle cx="318" cy="276" r="9" fill="#ffbe00"/>
+  <path d="M196 340 L162 392 M316 340 L350 392" stroke="#ffffff" stroke-width="22" stroke-linecap="round"/>
+  </g>
+</svg>

@@ -57,6 +57,19 @@ changent pas.
   - respect des réglages « réduire la transparence », « augmenter le contraste » et
     « réduire les animations ».
 
+### Sur l'écran d'accueil du téléphone
+
+trAIn s'installe comme une application, avec son icône :
+
+- **iPhone / iPad** (Safari) : bouton Partager → « Sur l'écran d'accueil » ;
+- **Android** (Chrome) : menu ⋮ → « Installer l'application » (ou « Ajouter à l'écran
+  d'accueil ») ;
+- **ordinateur** (Chrome, Edge) : icône d'installation dans la barre d'adresse.
+
+L'application s'ouvre en plein écran, sans barre d'adresse ; l'interface respecte
+l'encoche et la barre d'accueil de l'iPhone. Elle reste toujours à jour : pas de copie
+hors ligne (les données sont du temps réel), chaque ouverture charge la dernière version.
+
 ### Grandes lignes (comme dans SNCF Connect)
 
 - **Trains affichés** : TGV INOUI, OUIGO (grande vitesse et Train Classique), TGV Lyria,
@@ -539,6 +552,7 @@ public/            site (HTML/CSS/JS, sans étape de build)
   js/main.js       carte MapLibre et interface
   js/sheet.js      feuille glissante du panneau sur mobile
   css/app.css      style « Liquid Glass » (clair / sombre, ordinateur / tablette / mobile)
+  manifest.webmanifest, icons/  application sur l'écran d'accueil (nom, icônes iPhone / Android)
   data/france.json gares et tracés des grandes lignes
 src/core/siri.mjs  lecture en flux et compactage du flux PRIM (Node et Workers)
 src/core/sncf.mjs  temps réel SNCF (SIRI Lite) et fusion avec les horaires
