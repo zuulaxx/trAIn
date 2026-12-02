@@ -403,6 +403,16 @@ comme sur pont :
   la voie d'une autre ligne avant, 1,7 km après, dont l'essentiel n'est pas une erreur :
   la ligne roule sur sa vraie voie, mais OSM n'a donné le nom de la ligne qu'à une voie
   voisine (RER B vers Roissy à Aulnay, RER E sur le raccordement EOLE…) ;
+- RER et trains ne sont jamais recalés dans un tunnel de métro (le RER E était dessiné
+  dans celui de la ligne 1 entre La Défense et Porte Maillot, le RER D dans celui de la
+  14 à Gare de Lyon). Les voies « EOLE » sont celles du RER E. Un itinéraire qui suit
+  presque entièrement les voies nommées pour la ligne est accepté même loin du tracé
+  officiel (tunnel EOLE, à 500 m du tracé IDFM) ;
+- contrôle des pôles : pour chaque paire de lignes qui s'arrêtent au même endroit, part
+  du tracé où elles se confondent. Restent confondues celles qui partagent vraiment leurs
+  voies (B et D entre Gare du Nord et Châtelet, A et L vers Cergy, C et H vers Pontoise,
+  L et U, N et U…) ou qui sont superposées (métros 8 et 9 sous les Grands Boulevards,
+  RER A sous la ligne 3 à Auber : séparés en 3D par leur profondeur) ;
 - **un seul tracé par tronçon**, pour les deux sens et pour la ligne dessinée : le plus
   proche des voies réelles. Le train roule donc exactement sur le trait. Avant, le trait
   venait du référentiel officiel et le train de son propre tracé : dans les faisceaux de

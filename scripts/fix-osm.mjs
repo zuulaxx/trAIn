@@ -271,8 +271,13 @@ function unifyLegs(data, ctx, platforms = [], ways = null) {
       seenPts.add(sig);
       let score = -c.n / 1e6;
       if (ctx) {
-        const devs = resample(c.pts, 25).map((q) => ctx(line).idx(q)).sort((x, y) => x - y);
+        const rs = resample(c.pts, 25);
+        const devs = rs.map((q) => ctx(line).idx(q)).sort((x, y) => x - y);
         score += devs[Math.floor(devs.length * 0.9)] ?? 0;
+        // RER : un tracé qui délaisse les voies propres de la ligne toutes proches (< 150 m)
+        // est pénalisé (RER E sur les voies du A entre La Défense et Nanterre-La-Folie)
+        const own = ctx(line).ownIdx;
+        if (own) score += 20 * rs.filter((q) => { const o = own(q); return o > 12 && o < 150; }).length / rs.length;
       }
       if (!best || score < best.score) best = { c, score };
     }
@@ -905,9 +910,12 @@ function recalibrate(data, ways) {
   // écart à la réalité : voies principales (sans voies de garage, de dépôt…)
   const main = ways.filter((w) => !/^(yard|siding|spur)$/.test(w.tags.service || ''));
   const subwayWays = ways.filter((w) => w.tags.railway === 'subway');
-  const allIdx = segIndex(main.map(geom));
-  const allDir = segIndexDir(main.map(geom));
-  const railGraph = graph(ways.filter((w) => !/^(yard|siding)$/.test(w.tags.service || '')).map(gw));
+  // RER et trains : jamais dans un tunnel de métro (le RER E était dessiné dans celui de la
+  // ligne 1 entre La Défense et Porte Maillot, le RER D dans celui de la 14 à Gare de Lyon)
+  const isRail = (w) => w.tags.railway !== 'subway';
+  const allIdx = segIndex(main.filter(isRail).map(geom));
+  const allDir = segIndexDir(main.filter(isRail).map(geom));
+  const railGraph = graph(ways.filter((w) => isRail(w) && !/^(yard|siding)$/.test(w.tags.service || '')).map(gw));
   const subwayAll = { idx: segIndex(main.filter((w) => w.tags.railway === 'subway').map(geom)), dir: segIndexDir(main.filter((w) => w.tags.railway === 'subway').map(geom)), g: graph(subwayWays.map(gw)) };
   const metro = new Map();
   const metroFor = (line) => {
@@ -923,7 +931,7 @@ function recalibrate(data, ways) {
   // Dans les pôles, les voies de plusieurs lignes sont côte à côte, à 15-40 m (A, B et D
   // à Châtelet, A et D entre Châtelet et Gare de Lyon) : à moins de 40 m de sa propre
   // voie, une ligne doit rouler dessus, pas sur celle de la voisine.
-  const rerOf = (w) => { const set = new Set(); for (const m of String(w.tags.name || '').matchAll(/\bRER\s*([A-E])\d?\b|ligne ([A-E]) du RER/gi)) set.add((m[1] || m[2]).toUpperCase()); return set; };
+  const rerOf = (w) => { const n = String(w.tags.name || ''), set = new Set(); for (const m of n.matchAll(/\bRER\s*([A-E])\d?\b|ligne ([A-E]) du RER/gi)) set.add((m[1] || m[2]).toUpperCase()); if (/\bEOLE\b/i.test(n)) set.add('E'); return set; };
   const rer = new Map();
   const rerFor = (line) => {
     if (!rer.has(line)) {
@@ -935,11 +943,11 @@ function recalibrate(data, ways) {
         const ownIdx = segIndex(own.map(geom)), ownDir = segIndexDir(own.map(geom));
         const idx = (p, r) => { const o = ownIdx(p, r); return o < NEAR ? o : allIdx(p, r); };
         const dir = (p, brg) => (ownIdx(p, 1) < NEAR ? ownDir(p, brg) : allDir(p, brg));
-        const g = graph(ways.filter((w) => !/^(yard|siding)$/.test(w.tags.service || '')).map((w) => {
+        const g = graph(ways.filter((w) => isRail(w) && !/^(yard|siding)$/.test(w.tags.service || '')).map((w) => {
           const set = rerOf(w), mine = set.has(X);
           return { ...gw(w), own: mine && !w.tags.service, wt: mine ? 0.7 : set.size ? 4 : 1 };
         }));
-        rer.set(line, { idx, dir, g, strict: true });
+        rer.set(line, { idx, dir, g, strict: true, ownIdx });
       }
     }
     return rer.get(line);
@@ -969,10 +977,17 @@ function recalibrate(data, ways) {
         const p90 = devs[Math.floor(devs.length * 0.9)];
         // RER : une portion d'au moins 100 m sur la voie d'une autre ligne (sa propre voie
         // étant à côté) suffit à recalculer l'itinéraire, même si le reste est juste
-        let run = 0, worst = 0;
-        if (ctx(p.line).strict) for (const d of raw) { run = d > 12 ? run + 20 : 0; worst = Math.max(worst, run); }
+        let run = 0, worst = 0, runNear = 0, near = 0;
+        const ownI = ctx(p.line).ownIdx;
+        if (ctx(p.line).strict) for (const q of samples) {
+          const d = idx(q); run = d > 12 ? run + 20 : 0; worst = Math.max(worst, run);
+          // voies propres un peu plus loin (40-150 m) sur une longue portion, non empruntées
+          const o = ownI(q); runNear = o > 12 && o < 150 ? runNear + 20 : 0; near = Math.max(near, runNear);
+        }
         report.checked++;
-        if (p90 <= 15 && worst < 100) { report.ok++; fixedPairs.set(pair, { a, pts: leg, ok: true }); continue; }
+        const conform = p90 <= 15 && worst < 100;
+        const tryOwn = conform && near >= 300; // essai, retenu seulement s'il suit les voies propres
+        if (conform && !tryOwn) { report.ok++; fixedPairs.set(pair, { a, pts: leg, ok: true }); continue; }
         const corridor = segIndex([leg]);
         let len = 0; for (let i = 1; i < leg.length; i++) len += dist(leg[i - 1], leg[i]);
         let r = route(g, leg[0], leg[leg.length - 1], corridor, len * 3 + 2000, !!ctx(p.line).strict);
@@ -983,7 +998,12 @@ function recalibrate(data, ways) {
         if (r && r.length > 1) {
           let rl = 0; for (let i = 1; i < r.length; i++) rl += dist(r[i - 1], r[i]);
           const rs = resample(r, 25).map((q) => corridor(q, 3)).sort((x, y) => x - y);
-          ok = rl > len * 0.75 && rl < len * 1.5 + 200 && rs[Math.floor(rs.length * 0.9)] < 350;
+          // itinéraire presque entièrement sur les voies nommées pour la ligne : on lui fait
+          // confiance même loin du tracé officiel (tunnel EOLE du RER E entre Porte Maillot et
+          // La Défense, à 500 m du tracé IDFM qui suit la ligne 1)
+          const own = ctx(p.line).ownIdx;
+          const ownShare = own ? resample(r, 25).filter((q) => own(q) < 8).length / Math.max(1, rs.length) : 0;
+          ok = rl > len * 0.75 && rl < len * 1.5 + 200 && rs[Math.floor(rs.length * 0.9)] < (ownShare >= 0.8 ? 1200 : 350) && (!tryOwn || ownShare >= 0.8);
           if (ok) {
             // raccord aux extrémités du tracé d'origine (positions des gares)
             pts = simplify([leg[0], ...r, leg[leg.length - 1]], 1.5);
@@ -993,6 +1013,7 @@ function recalibrate(data, ways) {
             (report.byLine[ln] ||= []).push(`${net.stations[a].name} → ${net.stations[b].name} (${Math.round(p90)} m)`);
           }
         }
+        if (!ok && tryOwn) { report.ok++; fixedPairs.set(pair, { a, pts: leg, ok: true }); continue; }
         if (!ok) {
           report.rejected++; fixedPairs.set(pair, null);
           if (process.env.DEBUG) {
