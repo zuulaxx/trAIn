@@ -7,6 +7,7 @@ import { Mainline, CATS, BRANDS } from './mainline.js';
 import { MainlineLayer, glFootprint, consistSVG } from './mainline-models.js';
 import { initSheet } from './sheet.js';
 import { BoardDetector, project, dist as gdist } from './locate.js';
+import { summarize, headway, headwayTxt, topDests, GL_GROUPS, LATE_IDF, LATE_GL } from './stats.js';
 
 /* global maplibregl */
 
@@ -30,6 +31,7 @@ let follow = false;
 let lastVehiclePos = null;
 let lastData = 0;
 let lastError = null;
+let stats = null, statsAt = 0; // statistiques de circulation (widget, fiches ligne et gare)
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -481,6 +483,115 @@ function updateVehicles(force = false) {
       if (follow && !followFlying()) followEase(selPos.view || [selPos.lon, selPos.lat]);
     }
   }
+  if (t - statsAt > 1000) updateStats(now);
+}
+
+// ------------------------------------------------------------------ statistiques
+/** Comptage des trains en circulation (au plus une fois par seconde) et widget. */
+function updateStats(now) {
+  statsAt = performance.now();
+  // mêmes positions que la carte (en cache pour cet instant)
+  stats = summarize(live.positions(now), gl ? gl.positions(now) : null, (l) => net.lines[l]?.mode);
+  const w = $('#stats');
+  if (!live.fetchedAt && !gl?.src) return;
+  w.hidden = false;
+  const nb = (n) => n.toLocaleString('fr-FR');
+  const html = `<span class="st-total"><b>${nb(stats.total)}</b><small>en circulation</small></span><span class="st-modes">` +
+    STAT_MODES.filter(([m]) => m !== 'gl' || gl).map(([m, ico]) => `<span class="st-m${modes.has(m) ? '' : ' off'}">${ico}<b>${nb(stats.modes[m])}</b></span>`).join('') + '</span>';
+  if (html !== w._html) {
+    w._html = html;
+    w.innerHTML = html;
+    w.setAttribute('aria-label', `${stats.total} trains en circulation : ${STAT_MODES.filter(([m]) => m !== 'gl' || gl).map(([m, , label]) => `${stats.modes[m]} ${label}`).join(', ')}. Voir les statistiques`);
+  }
+}
+const STAT_MODES = [
+  ['metro', '<span class="m-ico metro" aria-hidden="true">M</span>', 'métros'],
+  ['rer', '<span class="m-ico rer" aria-hidden="true">RER</span>', 'RER'],
+  ['train', '<span class="m-ico train" aria-hidden="true">T</span>', 'Transilien'],
+  ['gl', '<span class="m-ico gl" aria-hidden="true">TGV</span>', 'grandes lignes'],
+];
+const pct = (a, b) => (b ? Math.round((100 * a) / b) : 0);
+const plural = (n, one, many = one + 's') => `${n.toLocaleString('fr-FR')} ${n > 1 ? many : one}`;
+
+/** Petites tuiles chiffrées : [[valeur, libellé, classe, icône]]. */
+function kpisHTML(items, cls = '') {
+  return `<div class="kpis ${cls}">${items.filter(Boolean).map(([v, label, c = '', ico = '']) => `<div class="kpi ${c}">${ico}<b>${v}</b><span>${label}</span></div>`).join('')}</div>`;
+}
+
+/** Barre de ponctualité : à l'heure / en retard / à l'arrêt. */
+function punctualityHTML(n, late, stopped) {
+  if (!n) return '';
+  const ok = Math.max(0, n - late - stopped);
+  return `<div class="punct" role="img" aria-label="${pct(ok, n)} % à l'heure, ${pct(late, n)} % en retard, ${pct(stopped, n)} % à l'arrêt ou ralentis">
+    <span class="k-ok" style="flex:${ok}"></span><span class="k-late" style="flex:${late}"></span><span class="k-stop" style="flex:${stopped}"></span></div>
+    <div class="punct-key"><span class="k-ok">À l'heure ${pct(ok, n)} %</span><span class="k-late">En retard ${pct(late, n)} %</span>${stopped ? `<span class="k-stop">À l'arrêt ${pct(stopped, n)} %</span>` : ''}</div>`;
+}
+
+/** Fiche « En circulation » (clic sur le widget). */
+function renderStats(now) {
+  const st = stats;
+  if (!st) return `<div class="p-head"><h2 id="panel-title">En circulation</h2></div><div class="p-body"><p class="empty">Chargement…</p></div>`;
+  let html = `<div class="p-head"><h2 id="panel-title">En circulation</h2>
+    <div class="sub">À ${fmt(now)} · <b>${plural(st.total, 'train')}</b> sur la carte</div></div><div class="p-body">`;
+  html += kpisHTML(STAT_MODES.filter(([m]) => m !== 'gl' || gl).map(([m, ico]) => [st.modes[m].toLocaleString('fr-FR'), { metro: 'Métro', rer: 'RER', train: 'Transilien', gl: 'Grandes lignes' }[m], '', ico]), 'modes');
+  if (st.timed.n) {
+    html += `<section class="line-block"><h3>Ponctualité · RER et Transilien</h3>${punctualityHTML(st.timed.n, st.timed.late, st.timed.stopped)}
+      <p class="hint">En retard : plus de ${LATE_IDF / 60} min d'écart avec l'horaire prévu. À l'arrêt : train immobile ou ralenti alors qu'il devrait rouler. Le métro n'a pas d'horaire théorique : pas de retard mesurable.</p></section>`;
+  }
+  for (const [m, label] of [['metro', 'Métro'], ['rer', 'RER'], ['train', 'Transilien']]) {
+    const lines = net.lineList.filter((l) => l.mode === m);
+    const max = Math.max(1, ...lines.map((l) => st.lines.get(l.id)?.n || 0));
+    html += `<section class="line-block"><h3>${label} <small class="count">${plural(st.modes[m], 'train')}</small></h3><div class="lrows">`;
+    for (const l of lines) {
+      const L = st.lines.get(l.id);
+      const n = L?.n || 0;
+      html += `<button class="lrow${n ? '' : ' none'}" data-line="${l.id}" aria-label="${esc(net.lineLabel(l.id))} : ${plural(n, 'train')} en circulation${L?.late ? `, ${L.late} en retard` : ''}">
+        ${badgeHTML(l, 'sm')}<span class="bar"><span style="width:${(100 * n) / max}%;background:${l.color}"></span></span>
+        <b>${n}</b>${L?.late ? `<span class="tag warn" title="En retard">${L.late}</span>` : '<span></span>'}</button>`;
+    }
+    html += '</div></section>';
+  }
+  if (gl) {
+    html += `<section class="line-block"><h3>Grandes lignes <small class="count">${plural(st.modes.gl, 'train')}</small></h3>`;
+    html += kpisHTML(GL_GROUPS.map(([k, label]) => [st.gl.cats[k], label]));
+    if (st.modes.gl) html += `<p class="hint">${st.gl.late ? `<b>${plural(st.gl.late, 'train')}</b> en retard de plus de ${LATE_GL / 60} min (${pct(st.gl.late, st.modes.gl)} %).` : `Aucun train en retard de plus de ${LATE_GL / 60} min.`}</p>`;
+    html += '</section>';
+  }
+  html += `<p class="note">Trains dessinés sur la carte à cet instant, d'après le temps réel IDFM et SNCF. Une rame qui attend au terminus n'est comptée qu'une fois ; deux TGV couplés forment un seul train. Touchez une ligne pour la voir.</p></div>`;
+  return html;
+}
+
+/** Trains d'une ligne à quai / en approche de chaque gare (schéma de ligne). */
+function stationMarks(L, sid) {
+  if (!L) return '';
+  const ids = net.siblings(sid);
+  const at = ids.reduce((a, x) => a + (L.at.get(x) || 0), 0), nx = ids.reduce((a, x) => a + (L.next.get(x) || 0), 0);
+  return (at ? `<span class="mk at" title="${plural(at, 'train')} à quai">${at > 1 ? at : ''}</span>` : '') +
+    (nx ? `<span class="mk nx" title="${plural(nx, 'train')} en approche">${nx > 1 ? nx : ''}</span>` : '');
+}
+
+/**
+ * Fréquence d'une ligne dans une gare, par sens de marche : [{ dests, m }]. Le sens est
+ * donné par la gare suivante de chaque train (le sens publié ne suit pas les branches).
+ */
+function lineHeadways(line, sid, now) {
+  const g = live?.departures(net.siblings(sid), now).get(line);
+  if (!g) return [];
+  const by = new Map();
+  for (const list of g.values()) for (const x of list) {
+    if (x.c.status === STATUS.CANCELLED) continue;
+    const r = x.j.route, i = r.indexOf(x.c);
+    const nx = i >= 0 && r[i + 1] ? r[i + 1].st : null;
+    if (!nx) continue;
+    if (!by.has(nx)) by.set(nx, []);
+    by.get(nx).push(x);
+  }
+  return [...by.values()].map((list) => {
+    list.sort((a, b) => a.t - b.t);
+    const dc = new Map();
+    for (const x of list) dc.set(x.j.dest, (dc.get(x.j.dest) || 0) + 1);
+    return { dests: topDests(dc, 3), n: list.length, m: headway(list.map((x) => x.t), now) };
+  }).filter((x) => x.m).sort((a, b) => b.n - a.n).slice(0, 2);
 }
 
 function frame() {
@@ -677,11 +788,24 @@ function renderStation(id, now) {
   const nearby = Object.values(net.stations).filter((o) => !ids.includes(o.id) && distance([o.lon, o.lat], [s.lon, s.lat]) < 350);
   let html = `<div class="p-head"><h2 id="panel-title">${esc(s.name)}</h2>
     <div class="badges">${lines.map((l) => badgeHTML(net.lines[l])).join('')}</div></div><div class="p-body">`;
+  if (live?.fetchedAt) {
+    // trains à quai maintenant, passages annoncés dans les 10 min, trains sur les lignes de la gare
+    let atQ = 0, soon = 0, onLines = 0;
+    for (const g of groups.values()) for (const list of g.values()) for (const x of list) {
+      if (x.c.status === STATUS.CANCELLED) continue;
+      const st = live.display(x.j, now);
+      if (st?.kind === 'station' && ids.includes(st.st)) atQ++;
+      else if (x.t - now <= 600) soon++;
+    }
+    for (const l of lines) onLines += stats?.lines.get(l)?.n || 0;
+    html += kpisHTML([[atQ, 'À quai'], [soon, 'Dans les 10 min'], [onLines, lines.length > 1 ? 'Sur ces lignes' : 'Sur la ligne']]);
+  }
   html += glNearHTML(s, now);
   for (const l of lines) {
     const line = net.lines[l];
     const g = groups.get(l);
-    html += `<section class="line-block"><h3>${badgeHTML(line)} ${esc(net.lineLabel(l))}</h3>`;
+    const nl = stats?.lines.get(l)?.n || 0;
+    html += `<section class="line-block"><h3>${badgeHTML(line)} ${esc(net.lineLabel(l))}${nl ? ` <small class="count">${plural(nl, 'train')} en circulation</small>` : ''}</h3>`;
     if (!g || !g.size) {
       html += `<p class="empty">Aucun passage annoncé pour le moment.</p></section>`;
       continue;
@@ -689,7 +813,8 @@ function renderStation(id, now) {
     const n = line.mode === 'metro' ? 3 : 4;
     for (const [, list] of [...g.entries()].sort((a, b) => a[0] - b[0])) {
       const dests = [...new Set(list.slice(0, n).map((x) => x.j.dest))].slice(0, 3);
-      html += `<div class="dir"><h4><span class="arrow" aria-hidden="true">→</span> Direction ${esc(dests.join(' / '))}</h4>`;
+      const hw = headway(list.filter((x) => x.c.status !== STATUS.CANCELLED).map((x) => x.t), now);
+      html += `<div class="dir"><h4><span class="arrow" aria-hidden="true">→</span> Direction ${esc(dests.join(' / '))}${hw ? `<small class="hw">${headwayTxt(hw)}</small>` : ''}</h4>`;
       for (const { j, c, t } of list.slice(0, n)) {
         const st = live.display(j, now);
         const at = st?.kind === 'station' && ids.includes(st.st);
@@ -762,16 +887,43 @@ function renderVehicle(id, now) {
 
 function renderLine(id, now) {
   const line = net.lines[id];
-  const count = live ? live.positions(now).filter((x) => x.j.line === id).length : 0;
+  const L = stats?.lines.get(id);
+  const count = L?.n || 0;
   // Gares : mission la plus longue parmi les plus fréquentes, sens 0
   const pats = (net.byLine[id] || []).filter((p) => p.dir === 0);
   const maxN = Math.max(...pats.map((p) => p.n));
   const main = pats.filter((p) => p.n >= maxN * 0.15).sort((a, b) => b.st.length - a.st.length)[0];
   const all = new Set((net.byLine[id] || []).flatMap((p) => p.st));
   const order = main ? [...main.st, ...[...all].filter((s) => !main.st.includes(s)).sort((a, b) => net.stations[a].name.localeCompare(net.stations[b].name))] : [...all];
-  return `<div class="p-head"><h2 id="panel-title" style="display:flex;gap:10px;align-items:center">${badgeHTML(line, 'lg')} ${esc(net.lineLabel(id))}</h2>
-    <div class="sub"><b>${count}</b> train${count > 1 ? 's' : ''} en circulation · ${all.size} gares</div></div>
-    <div class="p-body"><ul class="station-list">${order.map((s) => `<li><button data-station="${s}">${esc(net.stations[s].name)}</button></li>`).join('')}</ul></div>`;
+  let html = `<div class="p-head"><h2 id="panel-title" style="display:flex;gap:10px;align-items:center">${badgeHTML(line, 'lg')} ${esc(net.lineLabel(id))}</h2>
+    <div class="sub"><b>${count}</b> train${count > 1 ? 's' : ''} en circulation · ${all.size} gares</div></div><div class="p-body">`;
+  if (count) {
+    if (L.timed) {
+      const ok = count - L.late - L.stopped;
+      const avg = L.late ? Math.round(L.delaySum / L.late / 60) : 0;
+      html += kpisHTML([[count, 'En circulation'], [Math.max(0, ok), 'À l\'heure', 'ok'], [L.late, 'En retard', L.late ? 'warn' : ''], [L.stopped, 'À l\'arrêt', L.stopped ? 'bad' : '']]);
+      html += punctualityHTML(count, L.late, L.stopped);
+      if (avg >= 1) html += `<p class="hint">Retard moyen des trains en retard : +${avg} min.</p>`;
+    } else {
+      // métro : pas d'horaire théorique, donc pas de retard mesurable
+      html += kpisHTML([[count, 'En circulation'], [L.atStation, 'À quai'], [count - L.atStation, 'Entre deux stations'], [L.stopped, 'À l\'arrêt', L.stopped ? 'bad' : '']]);
+    }
+    // fréquence au milieu de la ligne, par sens de marche
+    const mid = main?.st[Math.floor(main.st.length / 2)];
+    const hw = mid ? lineHeadways(id, mid, now) : [];
+    if (hw.length) {
+      html += `<section class="line-block"><h3>Fréquence à ${esc(net.stations[mid].name)}</h3><ul class="dirstats">` +
+        hw.map((h) => `<li><span class="arrow" aria-hidden="true">→</span><span class="dn">${esc(h.dests.join(' / '))}</span><b>${headwayTxt(h.m)}</b></li>`).join('') + '</ul></section>';
+    }
+    // trains en circulation par destination
+    const dests = [...L.dests.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    html += `<section class="line-block"><h3>Par destination</h3><ul class="dirstats">` +
+      dests.slice(0, 8).map(([d, n]) => `<li><span class="arrow" aria-hidden="true">→</span><span class="dn">${esc(d)}</span><b>${plural(n, 'train')}</b></li>`).join('') +
+      (dests.length > 8 ? `<li><span class="arrow" aria-hidden="true"></span><span class="dn">Autres destinations</span><b>${plural(dests.slice(8).reduce((a, x) => a + x[1], 0), 'train')}</b></li>` : '') + '</ul></section>';
+  } else if (live?.fetchedAt) html += `<p class="empty">Aucun train en circulation sur cette ligne pour le moment.</p>`;
+  html += `<section class="line-block" style="--lc:${line.color}"><h3>Gares${count ? ' <small class="count"><span class="mk at"></span> à quai <span class="mk nx"></span> en approche</small>' : ''}</h3>
+    <ul class="station-list line-stations">${order.map((s) => `<li><button data-station="${s}"><span>${esc(net.stations[s].name)}</span><span class="mks">${stationMarks(L, s)}</span></button></li>`).join('')}</ul></section></div>`;
+  return html;
 }
 
 // ------------------------------------------------------------------ grandes lignes : panneaux
@@ -813,6 +965,15 @@ function renderGlStation(uic, now) {
   const age = glAge();
   let html = `<div class="p-head"><h2 id="panel-title">${esc(s.name)}</h2>
     <div class="sub">Grandes lignes${s.paris ? '' : ' · trains vers ou depuis Paris'}${age != null ? ` · temps réel SNCF il y a ${ageTxt(age)}` : ''}</div></div><div class="p-body">`;
+  {
+    // trains dans l'heure (les données SNCF couvrent les 4 h à venir)
+    const inHour = (kind) => gl.board(ids, now, kind, 500).filter((r) => !(r.c.x || r.tr.cancelled) && r.t - now <= 3600);
+    const dep = inHour('dep'), arr = inHour('arr');
+    const late = [...dep, ...arr].filter((r) => r.t - r.aimed >= LATE_GL).length;
+    let atQ = 0;
+    for (const x of gl.positions(now)) if (x.s.kind === 'station' && ids.includes(x.s.st)) atQ++;
+    html += kpisHTML([[dep.length, 'Départs dans l\'heure'], [arr.length, 'Arrivées dans l\'heure'], [atQ, 'À quai'], [late, `En retard (+${LATE_GL / 60} min)`, late ? 'warn' : '']]);
+  }
   html += `<section class="line-block"><h3>Départs</h3>${glBoardHTML(ids, now, 'dep', 14)}</section>`;
   html += `<section class="line-block"><h3>Arrivées</h3>${glBoardHTML(ids, now, 'arr', 14)}</section>`;
   html += `<p class="note">Voies et retards : temps réel SNCF (données ouvertes). La voie est en général connue 20 min avant le départ. Seuls les trains qui desservent Paris et restent en France sont affichés.</p></div>`;
@@ -1133,6 +1294,7 @@ function renderPanel(force = false) {
   else if (selected.type === 'line') html = renderLine(selected.id, now);
   else if (selected.type === 'gltrain') html = renderGlTrain(selected.id, now);
   else if (selected.type === 'glstation') html = renderGlStation(selected.id, now);
+  else if (selected.type === 'stats') html = renderStats(now);
   if (html === renderPanel.last) return; // rien n'a changé : on ne touche pas au DOM
   renderPanel.last = html;
   body.innerHTML = html;
@@ -1239,6 +1401,7 @@ document.addEventListener('click', (e) => {
   }
 });
 $('#panel-close').addEventListener('click', closePanel);
+$('#stats').addEventListener('click', () => (selected?.type === 'stats' ? closePanel() : openPanel({ type: 'stats', id: 'all' })));
 initSheet($('#panel'), $('#panel-grab'), { onClose: closePanel });
 $('#panel-body').addEventListener('scroll', (e) => e.currentTarget.classList.toggle('scrolled', e.currentTarget.scrollTop > 4), { passive: true });
 document.addEventListener('keydown', (e) => {
