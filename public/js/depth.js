@@ -323,6 +323,23 @@ export class TrackDepth {
   /** Tête de tunnel là où le segment i franchit la profondeur PORTAL. */
   portal(L, Z, i, za, zb, t, nn, lerp, cpush, cquad) {
     if ((za > PORTAL) === (zb > PORTAL)) return;
+    // vrai tunnel seulement : côté profond, la voie descend nettement plus bas (2 m) dans les
+    // 250 m sans remonter ; une voie qui oscille autour de −6 m (tranchée couverte, rampe
+    // hésitante) n'a pas une tête de tunnel à chaque passage
+    {
+      const dir = zb < za ? 1 : -1;
+      let j = dir > 0 ? i + 1 : i, d = 0, low = Infinity, ok = false;
+      while (j >= 0 && j < L.length && d < 250) {
+        if (Z[j] > PORTAL + 0.01) break;
+        low = Math.min(low, Z[j]);
+        if (low <= PORTAL - 2) { ok = true; break; }
+        const k = j + dir;
+        if (k < 0 || k >= L.length) break;
+        d += Math.hypot(L[k][0] - L[j][0], L[k][1] - L[j][1]);
+        j = k;
+      }
+      if (!ok) return;
+    }
     const f = (PORTAL - za) / (zb - za), p = lerp(i, f), W = DECK, F = DECK + 0.7;
     const top = PORTAL + OPENING;
     const v = (x, z, sh) => cpush(p, nn, t, [x, 0], z, sh);

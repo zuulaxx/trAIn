@@ -826,7 +826,9 @@ function wayElevation(t, len) {
   // niveau < 0 sans tunnel ni couche négative : voie en tranchée, sous la rue mais à
   // quelques mètres seulement (faisceau de Paris-Est à Pantin, RER C le long de la Seine,
   // gares de La Défense) ; pas à la profondeur des tunnels de la ligne (RER E à −25 m)
-  if (!tunnel && (layer ?? 0) >= 0 && (level ?? 0) < 0) return TRENCH;
+  // (« covered » : tranchée couverte, c'est un tunnel peu profond)
+  if (!tunnel && t.covered !== 'yes' && (layer ?? 0) >= 0 && (level ?? 0) < 0) return TRENCH;
+  if (!tunnel && t.covered === 'yes' && (level ?? 0) < 0) return -PER_LEVEL;
   if (tunnel || (layer ?? 0) < 0) {
     if (tunnel && len < 50 && (layer ?? -1) >= -1) return 0; // simple passage sous une route
     const lv = Math.min(layer ?? -1, level != null && level < 0 ? level : 0, -1);
@@ -838,7 +840,32 @@ function wayElevation(t, len) {
 }
 
 const TRENCH = -5.5; // marqueur (wayElevation) d'une voie en tranchée
-const TRENCH_DEPTH = 6; // m
+const TRENCH_DEPTH = 5; // m : tranchée ouverte, au-dessus de la tête de tunnel dessinée (depth.js : −5,8 m)
+const PORTAL = -5.8;    // m : profondeur où le site dessine la tête du tunnel (depth.js)
+/**
+ * Approche d'un tunnel : comme en réalité, la voie descend dans une tranchée ouverte avant
+ * l'entrée du tunnel et y entre déjà à ≈ 6 m sous le sol (rame entièrement sous terre).
+ * Avant, la voie restait au sol jusqu'à l'entrée OSM et descendait dans le tunnel : la tête
+ * du tunnel dessinée tombait 150 m à l'intérieur. Les points au sol qui précèdent un tunnel
+ * (sur 150 m au plus, 4 %) deviennent une rampe de 0 à −6 m ; un viaduc ou une gare en
+ * hauteur juste avant le tunnel ne sont pas touchés (on s'arrête au premier point hors sol).
+ */
+function trenchApproach(z, tunnel, step = 10) {
+  const out = z.slice(), n = z.length, D = -PORTAL + 0.2, L = Math.ceil(D / (MAX_GRADE * step));
+  for (let i = 0; i < n; i++) {
+    if (!tunnel[i]) continue;
+    for (const dir of [-1, 1]) {
+      const j0 = i + dir;
+      if (j0 < 0 || j0 >= n || tunnel[j0] || Math.abs(z[j0]) > 0.3) continue; // bord d'un tunnel côté sol seulement
+      for (let k = 1; k <= L; k++) {
+        const j = i + dir * k;
+        if (j < 0 || j >= n || tunnel[j] || Math.abs(z[j]) > 0.3) break;
+        out[j] = Math.min(out[j], -D * (1 - k / (L + 1)));
+      }
+    }
+  }
+  return out;
+}
 const MAX_GRADE = 0.04; // pente maximale d'une voie de métro (4 %)
 /**
  * Pente limitée : un changement de niveau devient une rampe d'au plus 4 % (points tous les
@@ -1242,7 +1269,9 @@ function elevation(data, ways) {
     // entre un tunnel et une tranchée trop proches pour des rampes de 4 % (RER C au pont
     // Rouelle), les rampes se croisaient et la voie passait sous le sol au-dessus de la
     // Seine. La rampe se fait alors hors du pont, plus raide (8 % au plus).
-    const g = noWobble(gradeLimit(med));
+    // tunnel (pas tranchée) d'après OSM, lissé comme med
+    const tun = med.map((v) => v < -TRENCH_DEPTH - 0.5);
+    const g = noWobble(gradeLimit(trenchApproach(med, tun)));
     const c = g.map((v, i) => (med[i] > 0 ? Math.max(v, Math.min(med[i], 5)) : v));
     return { pts, z: c.some((v, i) => v !== g[i]) ? noWobble(gradeLimit(c, 10, 2 * MAX_GRADE)) : g, ord, osm: med };
   });

@@ -39,7 +39,9 @@ const num = (v) => { const n = parseFloat(String(v ?? '').split(';')[0]); return
 /** Nature d'une voie OSM : viaduc, pont court, tunnel, tranchée couverte courte, sol. */
 function kindOf(t, len) {
   const layer = num(t.layer);
-  const tunnel = (t.tunnel && t.tunnel !== 'no') || t.location === 'underground' || (num(t.level) ?? 0) < 0;
+  const tunnel = (t.tunnel && t.tunnel !== 'no') || t.location === 'underground';
+  // niveau < 0 sans tunnel ni couche négative : tranchée ouverte (fix-osm.mjs : ≈ 6 m)
+  if (!tunnel && (layer ?? 0) >= 0 && (num(t.level) ?? 0) < 0) return 'tranchee';
   if (tunnel || (layer ?? 0) < 0) return tunnel && len < 50 && (layer ?? -1) >= -1 ? 'passage' : 'tunnel';
   const bridge = t.bridge && t.bridge !== 'no';
   if (bridge || (layer ?? 0) > 0) return len >= 80 ? 'viaduc' : 'pont';
@@ -112,6 +114,9 @@ export const AERIAL = {
 };
 
 const near = (v, z, ok) => v != null && ok.includes(v.kind);
+const isTun = (k) => k === 'tunnel';
+const PORTAL = -5.8; // m : tête de tunnel dessinée (depth.js)
+const portals = [];
 const report = [];
 let stations = 0;
 let crossings = [];
@@ -130,7 +135,7 @@ for (const line of net.lineList) {
     const cls = S.map((s, i) => {
       const k = o[i]?.kind;
       if (s.z > 1) return near(o[i], s.z, ['viaduc', 'pont', 'remblai']) ? 'ok' : 'air';
-      if (s.z < -1) return near(o[i], s.z, ['tunnel', 'passage']) ? 'ok' : 'sous';
+      if (s.z < -1) return near(o[i], s.z, ['tunnel', 'passage', 'tranchee']) ? 'ok' : 'sous';
       if (k === 'viaduc') return 'viaduc-au-sol';
       if (k === 'tunnel') return 'tunnel-au-sol';
       return 'ok';
@@ -141,9 +146,23 @@ for (const line of net.lineList) {
     const has = (i, kinds) => { const R = Math.ceil((Math.abs(S[i].z) / 0.04 + 60) / 10); for (let j = Math.max(0, i - R); j <= Math.min(S.length - 1, i + R); j++) if (o[j] && kinds.includes(o[j].kind)) return true; return false; };
     for (let i = 0; i < S.length; i++) {
       if (cls[i] === 'air' && has(i, ['viaduc', 'pont'])) cls[i] = 'ok';
-      if (cls[i] === 'sous' && has(i, ['tunnel', 'passage'])) cls[i] = 'ok';
+      if (cls[i] === 'sous' && has(i, ['tunnel', 'passage', 'tranchee'])) cls[i] = 'ok';
       // pas de voie OSM retrouvée : on ne peut rien dire
       if ((cls[i] === 'air' || cls[i] === 'sous') && !o[i]) cls[i] = 'inconnu';
+    }
+    // entrées de tunnel (la voie passe sous PORTAL : tête du tunnel dessinée, depth.js) :
+    // elles doivent être là où commence un tunnel OSM. Côté profond, un tunnel OSM à moins
+    // de 200 m ; côté sol, une portion hors tunnel à moins de 200 m (sinon la descente est
+    // dessinée trop tard, en plein tunnel : ligne 6 à Bercy, station en hauteur)
+    const isT = (k) => k === 'tunnel' || k === 'passage';
+    for (let i = 0; i < S.length - 1; i++) {
+      if ((S[i].z > PORTAL) === (S[i + 1].z > PORTAL)) continue;
+      const deepDir = S[i + 1].z <= PORTAL ? 1 : -1;
+      const side = (dir) => { const out = []; for (let k = 1; k <= 20; k++) { const j = dir > 0 ? i + k : i + 1 - k; if (j >= 0 && j < S.length) out.push(o[j]?.kind ?? null); } return out; };
+      const deep = side(deepDir), shallow = side(-deepDir);
+      const known = (a) => a.filter((k) => k != null);
+      if (known(deep).length >= 5 && !deep.some(isT)) portals.push({ line: line.name, at: S[i].p, why: 'pas de tunnel OSM côté souterrain' });
+      else if (known(shallow).length >= 10 && known(shallow).every(isT)) portals.push({ line: line.name, at: S[i].p, why: 'descente dessinée en plein tunnel OSM (trop tard)' });
     }
     for (let i = 0; i < S.length;) {
       if (cls[i] === 'ok') { okM += 10; i++; continue; }
@@ -168,12 +187,17 @@ for (const line of net.lineList) {
     const leg = k < p.st.length - 1 ? net.legPoints(p, k) : k > 0 ? net.legPoints(p, k - 1) : null;
     if (!leg || !leg.length) continue;
     const J = k < p.st.length - 1 ? leg[0] : leg[leg.length - 1];
-    at.set(p.st[k], net.elevAt(line.id, J[0], J[1]));
+    const K = k < p.st.length - 1 ? leg[Math.min(1, leg.length - 1)] : leg[Math.max(0, leg.length - 2)];
+    at.set(p.st[k], { z: net.elevAt(line.id, J[0], J[1]), J, brg: Math.atan2(K[1] - J[1], (K[0] - J[0]) * Math.cos(rad(J[1]))) });
   }
-  for (const [sid, zs] of at) {
+  for (const [sid, { z: zs, J, brg }] of at) {
     const s = net.stations[sid];
     const aerial = (AERIAL[line.name] || []).includes(s.name);
     if (aerial && zs < 3) st.push(`${s.name} : station aérienne, voie à ${zs.toFixed(1)} m`);
+    // niveau du quai d'après OSM : souterrain dessiné hors sol, ou viaduc dessiné au sol
+    const k = find(J, brg)?.kind;
+    if (isTun(k) && zs > -2) st.push(`${s.name} : quai en tunnel (OSM), voie à ${zs.toFixed(1)} m`);
+    if (k === 'viaduc' && zs < 1) st.push(`${s.name} : quai sur viaduc (OSM), voie à ${zs.toFixed(1)} m`);
   }
   stations += at.size;
   report.push({ line, issues, st });
@@ -286,6 +310,7 @@ if (crossings.length) {
 }
 if (steps.length) { console.log(`\nRaccords avec une marche (voie coupée) : ${steps.length}`); for (const x of steps.slice(0, 30)) console.log(`  ${x.line} : ${x.za.toFixed(1)} m / ${x.zb.toFixed(1)} m vers ${x.at[1].toFixed(5)}, ${x.at[0].toFixed(5)}`); n += steps.length; }
 if (doubled.length) { console.log(`\nMême voie dessinée à deux hauteurs (3 m ou plus) : ${doubled.length}`); for (const x of doubled.slice(0, 30)) console.log(`  ${x.names} : ${x.za.toFixed(1)} m / ${x.zb.toFixed(1)} m vers ${x.at[1].toFixed(5)}, ${x.at[0].toFixed(5)}`); n += doubled.length; }
+if (portals.length) { console.log(`\nEntrées de tunnel mal placées : ${portals.length}`); for (const x of portals.slice(0, 40)) console.log(`  ${x.line} : ${x.why} vers ${x.at[1].toFixed(5)}, ${x.at[0].toFixed(5)}`); n += portals.length; }
 if (gaps.length) { console.log(`\nGares où les voies d'une ligne ne se raccordent pas : ${gaps.length}`); for (const x of gaps.slice(0, 30)) console.log('  ' + x); n += gaps.length; }
 if (offRail.length) { console.log(`\nTrajets de trains à plus de 25 m des rails dessinés : ${offRail.length}`); for (const x of offRail.slice(0, 30)) console.log('  ' + x); n += offRail.length; }
 console.log(`\n${n} défaut(s). Stations contrôlées : ${stations}. Tracés contrôlés : ${(totalM / 1000).toFixed(0)} km, ${(100 * okM / totalM).toFixed(1)} % conformes.`);

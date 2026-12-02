@@ -285,7 +285,12 @@ En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur rée
   tunnel** (piédroits et linteau) ; au-delà, en souterrain, la voie et les stations sont
   **vues à travers le sol** : plus claires et translucides, les rames restent pleines.
   Exemple : ligne 6 à Bercy, du viaduc du pont de Bercy au tunnel, station Bercy
-  souterraine ;
+  souterraine. Valable pour toutes les lignes (environ 200 entrées de tunnel) : la voie
+  descend dans la tranchée **avant** l'entrée OSM du tunnel et y entre déjà à ≈ 6 m sous
+  le sol, comme en réalité ; une tranchée ouverte (Pantin, RER C le long de la Seine) reste
+  une tranchée, sans tête de tunnel ; une voie qui oscille autour de −6 m n'a pas une tête
+  de tunnel à chaque passage. L'audit vérifie chaque entrée (tunnel OSM côté souterrain,
+  pas de descente en plein tunnel) et le niveau de chaque quai d'après OSM ;
 - une station entre un tunnel et un viaduc prend le niveau qu'OSM donne à son quai (ligne 6
   à Bercy : souterraine, la descente se fait juste après le pont, à 8 % au plus) ; si son
   quai n'est pas en tunnel, celui du viaduc (Passy) ;
