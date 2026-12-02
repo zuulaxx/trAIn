@@ -146,18 +146,23 @@ const glTitle = (tr) => {
   return (tr.cat === 'ter' ? (brand.startsWith('TER') ? brand : `TER ${brand}`.trim()) : CATS[tr.cat].label) + ' ' + tr.num;
 };
 
-/** Découpe un tracé en portions au sol / hors sol (|altitude| ≥ 1,5 m). */
+/**
+ * Découpe un tracé en portions au sol / hors sol. Même règle que les voies en relief
+ * (depth.js, TrackDepth.runs) : un tronçon est en relief dès qu'un de ses bouts est à plus
+ * de 0,3 m du sol. Ainsi, en vue 3D, aucun tronçon n'est dessiné à la fois au sol et en
+ * relief (deux tracés légèrement décalés qui se croisaient), ni oublié.
+ */
 function splitByDepth(pts, z) {
   if (!z) return [{ coords: pts, deep: false }];
   const out = [];
   let cur = null;
-  for (let i = 0; i < pts.length; i++) {
-    const deep = Math.abs(z[i]) >= 1.5;
-    if (cur && cur.deep === deep) { cur.coords.push(pts[i]); continue; }
-    if (cur) { cur.coords.push(pts[i]); out.push(cur); } // sommet commun : pas de trou
-    cur = { deep, coords: [pts[i]] };
+  for (let i = 0; i < pts.length - 1; i++) {
+    const deep = Math.abs(z[i]) > 0.3 || Math.abs(z[i + 1]) > 0.3;
+    if (cur && cur.deep === deep) { cur.coords.push(pts[i + 1]); continue; }
+    if (cur) out.push(cur);
+    cur = { deep, coords: [pts[i], pts[i + 1]] }; // sommet commun : pas de trou
   }
-  if (cur && cur.coords.length > 1) out.push(cur);
+  if (cur) out.push(cur);
   return out;
 }
 
