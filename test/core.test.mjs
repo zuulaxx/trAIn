@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { JourneySplitter, compactJourney, nextFetchDelay } from '../src/core/siri.mjs';
+import { JourneySplitter, compactJourney, nextFetchDelay, dedupeJourneys } from '../src/core/siri.mjs';
 import { Network } from '../public/js/network.js';
 import { LiveState } from '../public/js/live.js';
 
@@ -135,4 +135,20 @@ test('rame 3D : ses voitures suivent la voie des tronçons voisins et restent à
   // au terminus (fin de voie), la tête ne dépasse pas le bout de la voie
   assert.equal(clampHead(bc, bc.length + 120, 200), bc.length);
   assert.equal(clampHead(bc, 50, 200), 200, 'au départ du terminus, la queue reste sur la voie');
+});
+
+test('doublons IDFM : la course suivie est gardée, la copie figée « _PRD » retirée', () => {
+  const calls = [['SP:A', -60, -30, 0, '', -60, -30, 0]];
+  const live = ['SNCF:66324972-8ad6', 'C01729', 'Villiers', 'TOTO', 'A', calls, -40];
+  const frozen = ['SNCF_MAGENTA_PRD:66324972-8ad6', 'C01729', 'Villiers', 'TOTO', 'A', calls, -51600];
+  const other = ['SNCF:aaaa', 'C01729', 'Tournan', 'TATA', 'A', calls, -51600];
+  const metro = ['RATP-SIV:1.R.C01371', 'C01371', 'La Défense', '', 'R', calls, -10];
+  for (const order of [[frozen, live, other, metro], [live, frozen, other, metro]]) {
+    const { list, dup } = dedupeJourneys(order);
+    assert.equal(dup, 1);
+    assert.equal(list.length, 3);
+    assert.ok(list.includes(live) && !list.includes(frozen) && list.includes(other) && list.includes(metro));
+  }
+  // même identifiant sur deux lignes différentes : pas un doublon
+  assert.equal(dedupeJourneys([live, ['SNCF:66324972-8ad6', 'C01742', 'x', '', 'A', calls, -40]]).dup, 0);
 });
