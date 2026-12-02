@@ -18,6 +18,9 @@ import { glDrivingSide } from './mainline.js';
 const MAX = 1500;
 
 // Dimensions réelles approximatives (m)
+/** Écart (m, avant agrandissement des rames) entre deux trains à quai dans la même gare. */
+export const GL_LANE_M = 4.5;
+
 export const GL_SPECS = {
   tgvP: { len: 20.2, gap: 0.8, halfW: 1.45, bottom: 1.0, H: 3.05, nose: 7.5, noseSx: 0.4, noseSz: 0.42, profile: 'box', windows: [], doors: 0, pantograph: true, kinds: ['cab'] },
   tgvT: { len: 18.7, gap: 0.6, halfW: 1.45, bottom: 0.35, H: 3.95, nose: 0, noseSx: 1, noseSz: 1, profile: 'box', windows: [[0.14, 0.33], [0.58, 0.79]], doors: 1, doorW: 0.9, kinds: ['mid'] },
@@ -158,7 +161,8 @@ export class MainlineLayer {
       const m = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], 0);
       return [(m.x - o.x) / this.scale, -(m.y - o.y) / this.scale];
     };
-    for (const { s, tr, units, selected } of trains) {
+    for (const x of trains) {
+      const { s, tr, units, selected } = x;
       const cars = consist(tr.stock, units);
       const ul = lengthFactor(zoom, consistLength(cars));
       const path = s.track?.path || s.path || null;
@@ -178,7 +182,7 @@ export class MainlineLayer {
       const total = consistLength(cars) * ul;
       // à quai : le train est centré sur la gare, ses voitures suivent la voie de part et d'autre
       const head = clampHead(path, dCenter + total / 2, total);
-      const sideOff = glDrivingSide(s.lon, s.lat) * trackOffset(zoom, s.lat, 'train');
+      const sideOff = glDrivingSide(s.lon, s.lat) * trackOffset(zoom, s.lat, 'train') + (x.lane || 0) * GL_LANE_M * uw;
       let d = head;
       cars.forEach((car, k) => {
         const spec = GL_SPECS[car.spec];
@@ -256,7 +260,7 @@ export function glFootprint(x, zoom) {
   };
   let F = at(head), B = at(head - total);
   const brg = bearing(B, F);
-  const off = glDrivingSide(s.lon, s.lat) * trackOffset(zoom, s.lat, 'train');
+  const off = glDrivingSide(s.lon, s.lat) * trackOffset(zoom, s.lat, 'train') + (x.lane || 0) * GL_LANE_M * exaggeration(zoom).w;
   F = offset(F, brg + 90, off); B = offset(B, brg + 90, off);
   return [offset(B, brg - 90, w), offset(B, brg + 90, w), offset(F, brg + 90, w), offset(F, brg - 90, w), offset(B, brg - 90, w)];
 }

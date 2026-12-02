@@ -37,7 +37,14 @@ changent pas.
 - **Thème clair ou sombre** selon le réglage de l'appareil.
 - **Lisibilité** : les fiches, la recherche et la liste des lignes sont presque opaques,
   pour que la carte ne transparaisse pas sous le texte. Sur la carte, les pastilles des
-  trains restent petites en vue d'ensemble et les noms des gares passent au-dessus.
+  trains restent petites en vue d'ensemble et les noms des gares passent au-dessus. Dans
+  les grandes gares, rien ne se chevauche : les étiquettes des rames d'abord, puis les noms
+  des gares, puis les destinations des trains (retirées en premier s'il manque de place).
+- **Fluidité** : les trains sont recalculés d'autant moins souvent que la carte est
+  dézoomée (jamais plus d'un demi-pixel de mouvement entre deux mises à jour) ; la mémoire
+  graphique des plaques de stations est bornée (survol de tout Paris sur iPhone).
+- **Coupure de réseau** : message clair en français (« pas de connexion internet »,
+  « serveur indisponible ») et nouvel essai automatique, y compris au lancement.
 - **En haut** : la recherche, l'heure et l'âge des données (pastille verte si elles sont
   fraîches, orange si elles sont anciennes).
 - **En bas** : les filtres Métro / RER / Train / Grandes lignes, dans une barre flottante.
@@ -272,6 +279,21 @@ En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur rée
   tracé reçoit un profil d'altitude, lissé aux entrées de tunnel (`npm run build:data`) ;
 - les portions souterraines et sur viaduc sont dessinées en relief, avec leurs deux voies,
   uniquement à leur niveau (rien au sol ni entre la voie et le sol, pour ne pas surcharger) ;
+- **lecture comme sur une vue aérienne** (Google Maps) : sur un viaduc ou un pont, la voie
+  et les gares sont à leur hauteur sur leurs piliers ; à l'entrée d'un tunnel, la voie
+  descend dans une **tranchée** bordée de murs de béton puis passe sous la **tête du
+  tunnel** (piédroits et linteau) ; au-delà, en souterrain, la voie et les stations sont
+  **vues à travers le sol** : plus claires et translucides, les rames restent pleines.
+  Exemple : ligne 6 à Bercy, du viaduc du pont de Bercy au tunnel, station Bercy
+  souterraine. Valable pour toutes les lignes (environ 200 entrées de tunnel) : la voie
+  descend dans la tranchée **avant** l'entrée OSM du tunnel et y entre déjà à ≈ 6 m sous
+  le sol, comme en réalité ; une tranchée ouverte (Pantin, RER C le long de la Seine) reste
+  une tranchée, sans tête de tunnel ; une voie qui oscille autour de −6 m n'a pas une tête
+  de tunnel à chaque passage. L'audit vérifie chaque entrée (tunnel OSM côté souterrain,
+  pas de descente en plein tunnel) et le niveau de chaque quai d'après OSM ;
+- une station entre un tunnel et un viaduc prend le niveau qu'OSM donne à son quai (ligne 6
+  à Bercy : souterraine, la descente se fait juste après le pont, à 8 % au plus) ; si son
+  quai n'est pas en tunnel, celui du viaduc (Passy) ;
 - tracés contrôlés sur tout le réseau : pas de décrochement ni de courbe plus serrée que
   ce qu'un train peut prendre (lissage au-delà de 60 m de rayon en métro, 150 m en train),
   pente limitée à 4 % (les changements de niveau deviennent des rampes) ;
@@ -300,21 +322,34 @@ En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur rée
   d'accès ; une voie basse (moins de 4,5 m) repose sur un remblai, plus haut sur des
   piliers. Un tunnel qui débouche directement sur un viaduc (ligne 6 à Passy et à
   Pasteur, à flanc de colline) remonte dans le tunnel : le viaduc de Bir-Hakeim reste à sa
-  hauteur sur toute la traversée de la Seine. OSM « level < 0 » sans étiquette « tunnel »
-  compte comme souterrain (EOLE à La Défense) ;
+  hauteur sur toute la traversée de la Seine. OSM « level < 0 » sans tunnel ni couche
+  négative est une **tranchée** (≈ 6 m sous la rue : faisceau de Paris-Est à Pantin, RER C
+  le long de la Seine, gares de La Défense), pas un tunnel à la profondeur de la ligne ;
+- **voies continues** : deux tronçons qui se rejoignent (gare, bifurcation) sont à la même
+  hauteur au raccord, et deux tracés qui passent sur la même voie (à moins de 2 m,
+  parallèles) sont à la même hauteur, rejointe par des rampes de 4 % au plus. Les
+  corrections de croisements, de quais et de raccords sont répétées jusqu'à ce que tout
+  soit raccordé (plus de « marche » de 2 à 10 m en plein tunnel, ni de rails en double) ;
+- **trains directs** (sans arrêt entre deux gares desservies par les omnibus) : dessinés
+  sur les voies des omnibus, tracé identique (RER D direct Gare de Lyon → Juvisy, qui
+  passait par Austerlitz sur les voies du RER C ; RER B Le Guichet → Massy) ;
 - **contrôle de toutes les lignes** (`npm run audit:3d`, après `npm run build:data`) :
   chaque tracé (point tous les 10 m) est comparé aux voies OSM (portion en l'air sans
   pont, souterraine sans tunnel, viaduc ou tunnel ignorés), chaque croisement entre deux
   lignes (écart vertical suffisant) et chaque station à sa hauteur attendue (stations
-  aériennes du métro). Résultat : 99,7 % des 3 283 km
-  conformes et les 923 stations à la bonne hauteur ; les écarts restants sont des
+  aériennes du métro). Continuité : raccords sans marche, même voie à une seule hauteur,
+  tronçons d'une ligne au même point dans chaque gare, trajets des trains sur des rails
+  dessinés. Résultat : 99,7 % des 2 019 km dessinés conformes, les 923 stations à la
+  bonne hauteur, aucun raccord coupé ni gare non raccordée ; les écarts restants sont des
   rampes de remblai un peu plus longues que prévu et quelques bifurcations où deux voies
-  parallèles se croisent par un saut-de-mouton ;
+  parallèles se séparent par un saut-de-mouton ;
 - l'étiquette et la zone de clic d'une rame souterraine suivent la rame dessinée, même
   carte inclinée ;
 - **raccords en gare** : les tronçons se rejoignent sur la voie réelle, au milieu du quai
   réel quand OpenStreetMap le connaît (environ 600 arrêts), sinon au plus près du point
-  de la gare. Plus d'« éperon » vers le centre de la station, ni de rame qui pivote à
+  de la gare. Un tronçon qui partait d'un autre quai (ancien point d'arrêt GTFS : RER E à
+  La Défense, RER B à Massy-Palaiseau sur les voies du RER C) est recoupé sur la bonne
+  voie ; les arrêts aux deux bouts d'un long quai sont reliés (RER A à Auber). Plus d'« éperon » vers le centre de la station, ni de rame qui pivote à
   quai ; l'altitude est continue d'un tronçon à l'autre ;
 - **stations en 3D** : à l'emplacement et à la profondeur exacts, **droites et
   horizontales** sur toute la longueur du quai (longueur OSM, sinon 75 m pour le métro,
@@ -346,7 +381,10 @@ En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur rée
   National. Les TGV empruntent les lignes à grande vitesse ; les autres trains les évitent.
   Contrôle : Paris → Lyon 427 km, Paris → Strasbourg 439 km, Paris → Bordeaux 537 km,
   Paris-Bercy → Sens 112 km. Là où les tracés publiés ont un trou, le trajet est une ligne
-  droite (2 tronçons sur 1 466).
+  droite (2 tronçons sur 1 466). Les petits crochets de raccord entre le point d'une gare
+  et les voies (185 tronçons, Paris Gare de Lyon) sont retirés : un train à quai n'est plus
+  plié en équerre. Plusieurs trains à quai dans la même gare (terminus parisiens) sont
+  dessinés côte à côte, sur des voies voisines, au lieu d'être superposés.
 - **Sens de circulation** : à gauche, comme sur tout le réseau français, et à droite en
   Alsace-Moselle.
 - **Temps réel** : le flux SNCF est renouvelé toutes les ≈ 95 s. Le serveur le récupère

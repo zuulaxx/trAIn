@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseSiri, prepareTimetable, buildPayload, serviceOrigin, parisDate } from '../src/core/sncf.mjs';
-import { Mainline, motion, brandOf, stockOf, coherentTimes } from '../public/js/mainline.js';
+import { Mainline, motion, brandOf, stockOf, coherentTimes, dejog } from '../public/js/mainline.js';
 
 const call = (kind, uic, name, f) => `<${kind}Call><StopPointRef>FR:ScheduledStopPoint::${uic}</StopPointRef><StopPointName>${name}</StopPointName>${f}</${kind}Call>`;
 const siri = (journeys) => `<?xml version="1.0"?><Siri><ServiceDelivery><ResponseTimestamp>2026-12-01T12:00:00Z</ResponseTimestamp><EstimatedTimetableDelivery>${journeys.join('')}</EstimatedTimetableDelivery></ServiceDelivery></Siri>`;
@@ -207,4 +207,16 @@ test('départ retardé : le retard de l\'arrêt suivant est reporté sur le dép
   const long = [{ aA: 0, aD: 0, A: 300, D: 300, rt: true }, { aA: 7200, aD: 7200, A: 7800, D: 7800, rt: true }];
   coherentTimes(long);
   assert.equal(long[0].D, 300);
+});
+
+test('tracé : crochet de raccord en gare retiré (train à quai plié en équerre)', () => {
+  // Paris Gare de Lyon : 30 m vers le sud-est, 110 m vers le nord-est, puis le sud-est
+  const at = (dx, dy) => [2.37352 + dx / (111320 * Math.cos((48.8443 * Math.PI) / 180)), 48.8443 + dy / 111320];
+  const pts = [at(0, 0), at(22.6, -19.7), at(119.7, 31.9), at(539.4, -307.9), at(922.4, -629.3)];
+  const r = dejog(pts, [1, 1, 1, 1]);
+  assert.deepEqual(r.pts, [pts[0], pts[3], pts[4]]);
+  assert.equal(r.w.length, r.pts.length - 1);
+  // une vraie courbe (virage continu) est gardée
+  const curve = [[2.30, 48.80], [2.31, 48.801], [2.32, 48.803], [2.33, 48.806], [2.34, 48.81]];
+  assert.equal(dejog(curve, [1, 1, 1, 1]).pts.length, curve.length);
 });

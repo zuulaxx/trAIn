@@ -274,10 +274,20 @@ function unifyLegs(data, ctx, platforms = [], ways = null) {
         const rs = resample(c.pts, 25);
         const devs = rs.map((q) => ctx(line).idx(q)).sort((x, y) => x - y);
         score += devs[Math.floor(devs.length * 0.9)] ?? 0;
+        // saut en ligne droite loin des voies (arrêt GTFS placé sur le quai d'une autre ligne,
+        // RER B à Massy-Palaiseau : 470 m à travers le faisceau) : le p90 ne le voit pas
+        score += Math.max(0, (devs[devs.length - 1] ?? 0) - 25) * 0.5;
         // RER : un tracé qui délaisse les voies propres de la ligne toutes proches (< 150 m)
         // est pénalisé (RER E sur les voies du A entre La Défense et Nanterre-La-Folie)
         const own = ctx(line).ownIdx;
-        if (own) score += 20 * rs.filter((q) => { const o = own(q); return o > 12 && o < 150; }).length / rs.length;
+        if (own) {
+          const off = rs.map((q) => { const o = own(q); return o > 12 && o < 150; });
+          score += 20 * off.filter(Boolean).length / rs.length;
+          // longue portion (≥ 100 m) sur la voie d'une autre ligne, la sienne juste à côté
+          // (RER B sur les voies du RER C à Massy-Palaiseau) : fortement pénalisée
+          let run = 0, worst = 0; for (const o of off) { run = o ? run + 25 : 0; worst = Math.max(worst, run); }
+          if (worst >= 100) score += worst / 10;
+        }
       }
       if (!best || score < best.score) best = { c, score };
     }
@@ -301,10 +311,12 @@ function unifyLegs(data, ctx, platforms = [], ways = null) {
   // longueur des quais réels (m), pour les stations en 3D
   data.platforms = Object.fromEntries([...anchors].map(([k, pl]) => [k, Math.round(pl.len)]));
   try { fs.writeFileSync(path.join(ROOT, '.cache', 'osm', 'anchors.json'), JSON.stringify(Object.fromEntries([...anchors].map(([k, pl]) => [k, pl.c])))); } catch { /* contrôle seulement */ }
+  const express = expressLegs(chosen, data, net);
   for (const g of chosen.values()) {
     const idx = addShape(g.pts);
     for (const c of g.list) (data.patterns[c.pi].fix ||= {})[c.k] = c.a === g.a ? idx : -idx - 1;
-    (ref[g.line] ||= []).push(idx);
+    // tronçon direct : mêmes voies que les tronçons omnibus, déjà dessinés (pas de rails en double)
+    if (!express.has(g)) (ref[g.line] ||= []).push(idx);
   }
   // tous les tronçons ont désormais leur tracé : les tracés GTFS d'origine ne servent plus
   data.shapes = shapes;
@@ -312,6 +324,59 @@ function unifyLegs(data, ctx, platforms = [], ways = null) {
   data.ref = ref;
   data.extra = {};
   console.log(`Tracé unique par tronçon : ${groups.size} tronçons (dessin = trajets des trains, voies de service retirées)`);
+}
+
+/**
+ * Tronçons directs (train sans arrêt entre deux gares que d'autres missions de la ligne
+ * desservent avec des arrêts) : ils roulent sur les mêmes voies que les omnibus. Leur
+ * tracé devient la suite exacte des tronçons omnibus : sinon il était calculé à part et
+ * pouvait passer ailleurs (RER D direct Gare de Lyon → Juvisy dessiné par Austerlitz, sur
+ * les voies du RER C ; RER B Le Guichet → Massy) ou doubler les rails à quelques mètres.
+ * Renvoie l'ensemble des tronçons remplacés (non redessinés : déjà couverts).
+ */
+function expressLegs(chosen, data, net) {
+  const len = (P) => { let s = 0; for (let i = 1; i < P.length; i++) s += dist(P[i - 1], P[i]); return s; };
+  const toLine = (P) => { const near = segIndex([P]); return (q) => near(q, 3); };
+  const legOf = (line, a, b) => { const g = chosen.get(line + '|' + [a, b].sort().join('|')); return g ? (g.a === a ? g.pts : [...g.pts].reverse()) : null; };
+  const done = new Set(), movedSet = new Set();
+  // plusieurs passes : un direct peut s'appuyer sur un autre direct recalé ensuite
+  for (let pass = 0; pass < 4; pass++) {
+  let changed = 0;
+  for (const g of chosen.values()) {
+    let best = null;
+    for (const p of data.patterns) {
+      if (p.line !== g.line) continue;
+      const i = p.st.indexOf(g.a), j = p.st.indexOf(g.b);
+      for (const [x, y, rev] of [[i, j, false], [j, i, true]]) {
+        if (x < 0 || y < 0 || y - x < 2) continue;
+        const pts = [];
+        let ok = true;
+        for (let m = x; m < y && ok; m++) {
+          const leg = legOf(g.line, p.st[m], p.st[m + 1]);
+          if (!leg) { ok = false; break; }
+          for (const q of leg) { const l = pts[pts.length - 1]; if (!l || l[0] !== q[0] || l[1] !== q[1]) pts.push(q); }
+        }
+        if (!ok || pts.length < 2) continue;
+        const via = rev ? pts.reverse() : pts;
+        const d = toLine(via), devs = resample(g.pts, 50).map(d).sort((u, v) => u - v);
+        const dev = devs[Math.floor(devs.length * 0.9)];
+        if (!best || dev < best.dev) best = { dev, via };
+      }
+    }
+    if (!best) continue;
+    const L = len(g.pts), LV = len(best.via);
+    // itinéraire omnibus avec demi-tour ou détour (bien plus long) : tracé direct gardé,
+    // sauf s'il passe nettement ailleurs (> 100 m : mauvaises voies)
+    if (LV > 1.15 * L + 500 && best.dev < 100) continue;
+    if (best.dev > 40 && !movedSet.has(g)) { movedSet.add(g); console.log(`  direct recalé sur les voies omnibus : ${net.lineLabel(g.line)} ${net.stations[g.a].name} → ${net.stations[g.b].name} (écart ${Number.isFinite(best.dev) ? Math.round(best.dev) + ' m' : 'plus de 300 m'})`); }
+    const same = g.pts.length === best.via.length && g.pts.every((q, i) => q[0] === best.via[i][0] && q[1] === best.via[i][1]);
+    if (!same) { g.pts = best.via; changed++; }
+    done.add(g);
+  }
+  if (!changed) break;
+  }
+  console.log(`Tronçons directs : ${done.size} sur les voies des omnibus (${movedSet.size} qui passaient ailleurs)`);
+  return done;
 }
 
 /** Points tous les `step` m sur les `maxLen` premiers mètres d'une polyligne (avec leur segment). */
@@ -426,7 +491,7 @@ function snapStations(chosen, ctx, stations, anchors = new Map()) {
     });
     slid++;
   }
-  // Tronçons qui n'arrivent pas au même point (jusqu'à 120 m d'écart, ex. ligne 14 à
+  // Tronçons qui n'arrivent pas au même point (jusqu'à 250 m d'écart, ex. ligne 14 à
   // Bercy, ligne 1 à Hôtel de Ville) : ils sont reliés en un point d'arrêt commun, sur la
   // ligne qui joint leurs extrémités, au plus près du quai réel (ou au milieu).
   let closed = 0;
@@ -435,7 +500,44 @@ function snapStations(chosen, ctx, stations, anchors = new Map()) {
     const starts = or3.map((p) => p[0]);
     let far = 0, pa = starts[0], pb = starts[0];
     for (const a of starts) for (const b of starts) { const d = dist(a, b); if (d > far) { far = d; pa = a; pb = b; } }
-    if (far <= 1 || far > 120) continue;
+    if (far <= 1 || far > 250) continue;
+    // au-delà de 120 m (RER A à Auber, RER B à Châtelet : arrêts aux deux bouts d'un quai de
+    // 225 m), seulement si les tronçons arrivent dans l'axe de l'écart (même voie) ; pas
+    // d'un quai à un autre en travers d'un faisceau
+    if (far > 120) {
+      const ax = Math.atan2(pb[1] - pa[1], (pb[0] - pa[0]) * Math.cos(rad(pa[1])));
+      const aligned = or3.every((p) => {
+        const q = p.find((x) => dist(x, p[0]) > 30) || p[p.length - 1];
+        let da = Math.abs(Math.atan2(q[1] - p[0][1], (q[0] - p[0][0]) * Math.cos(rad(p[0][1]))) - ax) % Math.PI;
+        if (da > Math.PI / 2) da = Math.PI - da;
+        return da < 0.4;
+      });
+      if (!aligned) {
+        // un tronçon part d'un autre quai (ancien point d'arrêt GTFS : RER E à La Défense,
+        // 166 m au sud de la gare EOLE) mais passe ensuite tout près de l'extrémité d'un
+        // autre : il est coupé là et part de cette extrémité, sur la bonne voie
+        let pick = null;
+        or3.forEach((p, i) => {
+          const J = p[0];
+          const cuts = or3.map((o, j) => {
+            if (j === i) return { seg: -1, d: 0 };
+            let best = { seg: -1, d: Infinity };
+            for (const x of endRegion(o, 900, 2)) { const d = dist(x.p, J); if (d < best.d) best = { seg: x.seg, d }; }
+            return best;
+          });
+          const cost = Math.max(...cuts.map((c) => c.d));
+          if (cost <= 40 && (!pick || cost < pick.cost)) pick = { i, J, cuts, cost };
+        });
+        if (!pick) continue;
+        ends.forEach(({ g, atStart }, j) => {
+          if (j === pick.i || dist(or3[j][0], pick.J) < 0.5) return;
+          const pts = [pick.J, ...or3[j].slice(pick.cuts[j].seg + 1)];
+          g.pts = atStart ? pts : pts.reverse();
+        });
+        closed++;
+        continue;
+      }
+    }
     const A = anchors.get(k)?.c;
     let J = [(pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2];
     if (A) {
@@ -720,8 +822,13 @@ const lineDepth = (L, lv) => { const [base, max] = (L && (LINE_DEPTH[L.name] || 
 function wayElevation(t, len) {
   const num = (v) => { const n = parseFloat(String(v ?? '').split(';')[0]); return Number.isFinite(n) ? n : null; };
   const layer = num(t.layer), level = num(t.level);
-  // niveau < 0 sans étiquette « tunnel » : voie souterraine aussi (EOLE à La Défense, RER C…)
-  const tunnel = (t.tunnel && t.tunnel !== 'no') || t.location === 'underground' || (level ?? 0) < 0;
+  const tunnel = (t.tunnel && t.tunnel !== 'no') || t.location === 'underground';
+  // niveau < 0 sans tunnel ni couche négative : voie en tranchée, sous la rue mais à
+  // quelques mètres seulement (faisceau de Paris-Est à Pantin, RER C le long de la Seine,
+  // gares de La Défense) ; pas à la profondeur des tunnels de la ligne (RER E à −25 m)
+  // (« covered » : tranchée couverte, c'est un tunnel peu profond)
+  if (!tunnel && t.covered !== 'yes' && (layer ?? 0) >= 0 && (level ?? 0) < 0) return TRENCH;
+  if (!tunnel && t.covered === 'yes' && (level ?? 0) < 0) return -PER_LEVEL;
   if (tunnel || (layer ?? 0) < 0) {
     if (tunnel && len < 50 && (layer ?? -1) >= -1) return 0; // simple passage sous une route
     const lv = Math.min(layer ?? -1, level != null && level < 0 ? level : 0, -1);
@@ -732,6 +839,33 @@ function wayElevation(t, len) {
   return 0;
 }
 
+const TRENCH = -5.5; // marqueur (wayElevation) d'une voie en tranchée
+const TRENCH_DEPTH = 5; // m : tranchée ouverte, au-dessus de la tête de tunnel dessinée (depth.js : −5,8 m)
+const PORTAL = -5.8;    // m : profondeur où le site dessine la tête du tunnel (depth.js)
+/**
+ * Approche d'un tunnel : comme en réalité, la voie descend dans une tranchée ouverte avant
+ * l'entrée du tunnel et y entre déjà à ≈ 6 m sous le sol (rame entièrement sous terre).
+ * Avant, la voie restait au sol jusqu'à l'entrée OSM et descendait dans le tunnel : la tête
+ * du tunnel dessinée tombait 150 m à l'intérieur. Les points au sol qui précèdent un tunnel
+ * (sur 150 m au plus, 4 %) deviennent une rampe de 0 à −6 m ; un viaduc ou une gare en
+ * hauteur juste avant le tunnel ne sont pas touchés (on s'arrête au premier point hors sol).
+ */
+function trenchApproach(z, tunnel, step = 10) {
+  const out = z.slice(), n = z.length, D = -PORTAL + 0.2, L = Math.ceil(D / (MAX_GRADE * step));
+  for (let i = 0; i < n; i++) {
+    if (!tunnel[i]) continue;
+    for (const dir of [-1, 1]) {
+      const j0 = i + dir;
+      if (j0 < 0 || j0 >= n || tunnel[j0] || Math.abs(z[j0]) > 0.3) continue; // bord d'un tunnel côté sol seulement
+      for (let k = 1; k <= L; k++) {
+        const j = i + dir * k;
+        if (j < 0 || j >= n || tunnel[j] || Math.abs(z[j]) > 0.3) break;
+        out[j] = Math.min(out[j], -D * (1 - k / (L + 1)));
+      }
+    }
+  }
+  return out;
+}
 const MAX_GRADE = 0.04; // pente maximale d'une voie de métro (4 %)
 /**
  * Pente limitée : un changement de niveau devient une rampe d'au plus 4 % (points tous les
@@ -944,6 +1078,147 @@ function separateCrossings(prof, lineOf, net) {
   }
   return fixes;
 }
+/**
+ * Raccords entre tronçons d'une même ligne : extrémités à moins de 1,5 m l'une de l'autre
+ * (gare, jonction), et extrémité d'une branche posée sur un autre tronçon (bifurcation en
+ * pleine voie). → [{ ends: [{ si, atEnd }], trunk: [{ si, i }], reach }]
+ */
+function junctionGroups(prof, lineOf) {
+  const C = 0.0001, ends = [], grid = new Map();
+  prof.forEach(({ pts }, si) => {
+    const line = lineOf.get(si);
+    if (!line || pts.length < 2) return;
+    for (const atEnd of [false, true]) ends.push({ si, atEnd, line, p: atEnd ? pts[pts.length - 1] : pts[0] });
+    pts.forEach((p, i) => { const k = Math.floor(p[0] / C) + ':' + Math.floor(p[1] / C); if (!grid.has(k)) grid.set(k, []); grid.get(k).push([si, i]); });
+  });
+  // regroupement des extrémités (union-find)
+  const parent = ends.map((_, i) => i), find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const eg = new Map();
+  ends.forEach((e, k) => { const key = e.line + '|' + Math.floor(e.p[0] / C) + ':' + Math.floor(e.p[1] / C); if (!eg.has(key)) eg.set(key, []); eg.get(key).push(k); });
+  ends.forEach((e, k) => {
+    const cx = Math.floor(e.p[0] / C), cy = Math.floor(e.p[1] / C);
+    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const o of eg.get(e.line + '|' + x + ':' + y) || []) {
+      if (o !== k && dist(e.p, ends[o].p) < 1.5) parent[find(o)] = find(k);
+    }
+  });
+  const groups = new Map();
+  ends.forEach((e, k) => { const r = find(k); if (!groups.has(r)) groups.set(r, { ends: [], trunk: [], line: e.line, p: e.p }); groups.get(r).ends.push({ si: e.si, atEnd: e.atEnd }); });
+  const out = [];
+  for (const g of groups.values()) {
+    const own = new Set(g.ends.map((e) => e.si));
+    // bifurcation : l'extrémité tombe sur l'intérieur d'un autre tronçon de la ligne (à plus
+    // de 30 m de ses bouts) ; ce tronçon garde son altitude, la branche s'y raccorde
+    const cx = Math.floor(g.p[0] / C), cy = Math.floor(g.p[1] / C);
+    const best = new Map();
+    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const [si, i] of grid.get(x + ':' + y) || []) {
+      if (own.has(si) || lineOf.get(si) !== g.line) continue;
+      const n = prof[si].pts.length;
+      if (i < 3 || i > n - 4) continue;
+      const d = dist(g.p, prof[si].pts[i]);
+      if (d < 7 && (!best.has(si) || d < best.get(si).d)) best.set(si, { si, i, d });
+    }
+    g.trunk = [...best.values()];
+    if (g.ends.length + g.trunk.length < 2) continue;
+    g.reach = stopZones.get(zoneKey(g.line, g.p)) || 0;
+    out.push(g);
+  }
+  return out;
+}
+
+/**
+ * Même altitude à chaque raccord. Une branche rejoint le tronçon sur lequel elle se pose ;
+ * entre extrémités, la plus basse en souterrain (la séparation d'un croisement a abaissé
+ * l'un des tronçons : l'autre le suit), la plus haute en hauteur (viaduc relevé). Le
+ * tronçon modifié rejoint sa propre altitude par une rampe de 4 % au plus, et un quai reste
+ * à plat sur sa longueur. Renvoie le nombre de raccords corrigés.
+ */
+function enforceJunctions(prof, groups) {
+  const d = MAX_GRADE * 10;
+  let fixed = 0;
+  for (const g of groups) {
+    const zEnd = ({ si, atEnd }) => { const z = prof[si].z; return atEnd ? z[z.length - 1] : z[0]; };
+    const ze = g.ends.map(zEnd), zt = g.trunk.map(({ si, i }) => prof[si].z[i]);
+    const all = [...ze, ...zt];
+    if (Math.max(...all) - Math.min(...all) < 0.3) continue;
+    let target;
+    if (zt.length) target = zt.reduce((a, v) => a + v, 0) / zt.length;
+    else target = Math.max(...ze) > 0.3 ? Math.max(...ze) : Math.min(...ze);
+    const F = Math.ceil((g.reach || 0) / 10);
+    for (const e of g.ends) {
+      const z = prof[e.si].z, n = z.length;
+      const at = (k) => (e.atEnd ? n - 1 - k : k);
+      const lower = zEnd(e) > target;
+      for (let k = 0; k < n; k++) {
+        const lim = target + (lower ? 1 : -1) * d * Math.max(0, k - F);
+        const v = k <= F ? target : lower ? Math.min(z[at(k)], lim) : Math.max(z[at(k)], lim);
+        if (k > F && v === z[at(k)]) break;
+        z[at(k)] = v;
+      }
+    }
+    // tronçons sur lesquels se pose une branche : alignés sur la moyenne de part et d'autre
+    for (const { si, i } of g.trunk) {
+      const z = prof[si].z, dz = target - z[i];
+      if (Math.abs(dz) < 0.05) continue;
+      const W = Math.ceil(Math.abs(dz) / d);
+      for (let k = -W; k <= W; k++) if (z[i + k] != null) z[i + k] += dz * (1 - Math.abs(k) / (W + 1));
+    }
+    fixed++;
+  }
+  return fixed;
+}
+
+/**
+ * Voies communes : deux tracés qui passent sur la même voie (à moins de 2 m, parallèles)
+ * sont à la même hauteur. Chaque tronçon est calculé à part (lissage, quais mis à plat,
+ * croisements) et deux tracés de la même voie pouvaient finir à des hauteurs différentes :
+ * rails en double, l'un au-dessus de l'autre (ligne 6 entre Denfert et Glacière, RER B et
+ * D…). Même ligne : toujours la même voie (écart < 12 m) ; lignes différentes : seulement
+ * si l'écart est faible (< 4 m), sinon ce sont deux voies superposées (ligne 1 au-dessus du
+ * RER A sous la Grande Armée). La hauteur commune est la moyenne ; chaque tracé la
+ * rejoint par une rampe de 4 % au plus. Renvoie le nombre de tracés corrigés.
+ */
+function sharedTracks(prof, lineOf) {
+  const C = 0.0001, grid = new Map();
+  const ids = [...lineOf.keys()].filter((si) => prof[si] && prof[si].pts.length > 1);
+  const angle = (si, i) => { const p = prof[si].pts, a = p[Math.max(0, i - 1)], b = p[Math.min(p.length - 1, i + 1)]; return Math.atan2(b[1] - a[1], (b[0] - a[0]) * Math.cos(rad(a[1]))); };
+  for (const si of ids) prof[si].pts.forEach((p, i) => { const k = Math.floor(p[0] / C) + ':' + Math.floor(p[1] / C); if (!grid.has(k)) grid.set(k, []); grid.get(k).push([si, i]); });
+  const step = MAX_GRADE * 10;
+  let n = 0;
+  for (const si of ids) {
+    const { pts, z } = prof[si], line = lineOf.get(si);
+    const delta = new Array(pts.length).fill(null);
+    let any = false;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i], cx = Math.floor(p[0] / C), cy = Math.floor(p[1] / C), a0 = angle(si, i);
+      const best = new Map(); // un seul point par tracé voisin (le plus proche)
+      for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const [sj, j] of grid.get(x + ':' + y) || []) {
+        if (sj === si) continue;
+        const d = dist(p, prof[sj].pts[j]);
+        if (d > 2 || (best.has(sj) && best.get(sj).d <= d)) continue;
+        let da = Math.abs(a0 - angle(sj, j)) % Math.PI; if (da > Math.PI / 2) da = Math.PI - da;
+        if (da > 0.3) continue;
+        const dz = Math.abs(prof[sj].z[j] - z[i]);
+        if (dz > (lineOf.get(sj) === line ? 12 : 4)) continue;
+        best.set(sj, { d, z: prof[sj].z[j] });
+      }
+      if (!best.size) continue;
+      const zs = [z[i], ...[...best.values()].map((b) => b.z)];
+      const dl = zs.reduce((a, v) => a + v, 0) / zs.length - z[i];
+      delta[i] = dl;
+      if (Math.abs(dl) > 0.15) any = true;
+    }
+    if (!any) continue;
+    // hors de la voie commune, l'écart s'annule en pente douce
+    const f = delta.slice(), b = delta.slice();
+    const toward0 = (v) => (v > 0 ? Math.max(0, v - step) : Math.min(0, v + step));
+    for (let i = 0; i < f.length; i++) if (f[i] == null) f[i] = i ? toward0(f[i - 1]) : 0;
+    for (let i = b.length - 1; i >= 0; i--) if (b[i] == null) b[i] = i < b.length - 1 ? toward0(b[i + 1]) : 0;
+    prof[si].z = z.map((v, i) => v + (Math.abs(f[i]) >= Math.abs(b[i]) ? f[i] : b[i]));
+    n++;
+  }
+  return n;
+}
+
 const baseOf = (net, line) => lineDepth(net.lines[line], 1);
 const maxOf = (net, line) => lineDepth(net.lines[line], 99);
 
@@ -968,7 +1243,7 @@ function elevation(data, ways) {
     // niveau OSM (ordre des lignes aux croisements : qui passe dessous), lissé sur ± 60 m
     const ord = osmZ.map((_, i) => { const w = osmZ.slice(Math.max(0, i - 6), i + 7).map((v) => v ?? 0).sort((x, y) => x - y); return w[w.length >> 1]; });
     // souterrain : profondeur réelle de la ligne à ce niveau OSM
-    const raw = osmZ.map((z) => (z != null && z < 0 ? -lineDepth(Lsi, Math.round(-z / PER_LEVEL)) : z));
+    const raw = osmZ.map((z) => (z === TRENCH ? -TRENCH_DEPTH : z != null && z < 0 ? -lineDepth(Lsi, Math.round(-z / PER_LEVEL)) : z));
     if (raw.every((z) => !z)) return { pts, z: pts.map(() => 0), ord }; // au sol (ou inconnu) sur tout le tracé
     // gare sur viaduc ou souterraine sans étiquette « pont » / « tunnel » dans OSM : un court
     // passage « au sol » (≤ 150 m) entre deux portions au même niveau est comblé
@@ -994,9 +1269,11 @@ function elevation(data, ways) {
     // entre un tunnel et une tranchée trop proches pour des rampes de 4 % (RER C au pont
     // Rouelle), les rampes se croisaient et la voie passait sous le sol au-dessus de la
     // Seine. La rampe se fait alors hors du pont, plus raide (8 % au plus).
-    const g = noWobble(gradeLimit(med));
+    // tunnel (pas tranchée) d'après OSM, lissé comme med
+    const tun = med.map((v) => v < -TRENCH_DEPTH - 0.5);
+    const g = noWobble(gradeLimit(trenchApproach(med, tun)));
     const c = g.map((v, i) => (med[i] > 0 ? Math.max(v, Math.min(med[i], 5)) : v));
-    return { pts, z: c.some((v, i) => v !== g[i]) ? noWobble(gradeLimit(c, 10, 2 * MAX_GRADE)) : g, ord };
+    return { pts, z: c.some((v, i) => v !== g[i]) ? noWobble(gradeLimit(c, 10, 2 * MAX_GRADE)) : g, ord, osm: med };
   });
 
   // 1 bis) croisements : écart vertical garanti entre deux lignes qui se croisent
@@ -1033,13 +1310,22 @@ function elevation(data, ways) {
     // côté, viaduc de Bir-Hakeim de l'autre) : le quai est au niveau du plus haut, la rampe
     // se fait dans le tunnel (la moyenne faisait redescendre le viaduc en pleine Seine)
     const all = around.length ? around : zs;
-    if (Math.max(...all) - Math.min(...all) > 7) target = Math.max(...all);
+    // … sauf si OSM met le quai lui-même en tunnel (ligne 6 à Bercy : la voie descend du
+    // pont dans le tunnel juste avant la station souterraine ; la règle du plus haut la
+    // mettait en hauteur et la descente se faisait après) : quai au niveau du tunnel,
+    // rampe plus raide (8 %) côté viaduc, comme en réalité
+    let steep = false;
+    if (Math.max(...all) - Math.min(...all) > 7) {
+      const osmAt = list.flatMap(({ si, atEnd }) => { const o = prof[si].osm || prof[si].z, n = o.length; return Array.from({ length: Math.min(F + 1, n) }, (_, k) => o[atEnd ? n - 1 - k : k]); });
+      const o = osmAt.length ? osmAt.reduce((a, v) => a + v, 0) / osmAt.length : 0;
+      if (o < -2) { target = Math.min(...all); steep = true; } else target = Math.max(...all);
+    }
     if (!reach && Math.max(...zs) - Math.min(...zs) < 0.3) continue;
     list.forEach(({ si, atEnd }) => {
       const z = prof[si].z, n = z.length;
       // transition assez longue pour ne pas dépasser la pente maximale
       const zEdge = z[atEnd ? Math.max(0, n - 1 - F - BLEND) : Math.min(n - 1, F + BLEND)];
-      const Bk = Math.max(BLEND, Math.ceil(Math.abs(zEdge - target) / (MAX_GRADE * 10) * 1.3));
+      const Bk = steep ? Math.max(6, Math.ceil(Math.abs(zEdge - target) / (2 * MAX_GRADE * 10))) : Math.max(BLEND, Math.ceil(Math.abs(zEdge - target) / (MAX_GRADE * 10) * 1.3));
       for (let k = 0; k < Math.min(F + Bk, n); k++) {
         const t = k < F ? 0 : (k - F) / Bk;
         const w = k < F ? 1 : 1 - t * t * (3 - 2 * t);
@@ -1050,9 +1336,24 @@ function elevation(data, ways) {
     if (reach) flat++; else joined++;
   }
 
-  // 2 bis) croisements, de nouveau (la mise à plat des quais a pu les rapprocher)
-  sep += separateCrossings(prof, lineOf, net);
-  console.log(`Croisements : ${sep} corrections d'écart vertical entre lignes`);
+  // 2 bis) croisements, de nouveau (la mise à plat des quais a pu les rapprocher), puis
+  // raccords : la séparation des croisements abaisse ou relève un tronçon jusqu'à son
+  // extrémité, et le tronçon suivant restait à l'ancienne hauteur (marche de 2 à 10 m en
+  // plein tunnel, ligne 14 à Saint-Lazare, RER B et D à Châtelet). Les deux étapes sont
+  // répétées jusqu'à ce que tout soit raccordé ; les raccords passent en dernier (une
+  // voie coupée se voit bien plus qu'un croisement un peu serré).
+  const J = junctionGroups(prof, lineOf);
+  let rejoined = 0, shared = 0;
+  for (let it = 0; it < 10; it++) {
+    sep += separateCrossings(prof, lineOf, net);
+    shared += sharedTracks(prof, lineOf);
+    const n = enforceJunctions(prof, J);
+    rejoined += n;
+    if (!n) break;
+  }
+  // dernier mot aux raccords (une correction peut en décaler un voisin sur un tronçon court)
+  for (let it = 0; it < 10; it++) { sharedTracks(prof, lineOf); const n = enforceJunctions(prof, J); if (!n) break; }
+  console.log(`Croisements : ${sep} corrections d'écart vertical entre lignes ; ${rejoined} raccords et ${shared} voies communes remis à la même hauteur`);
 
   // 3) simplification 3D et enregistrement
   data.shapes = data.shapes.map((enc, si) => {
@@ -1098,7 +1399,15 @@ function recalibrate(data, ways) {
   // Dans les pôles, les voies de plusieurs lignes sont côte à côte, à 15-40 m (A, B et D
   // à Châtelet, A et D entre Châtelet et Gare de Lyon) : à moins de 40 m de sa propre
   // voie, une ligne doit rouler dessus, pas sur celle de la voisine.
-  const rerOf = (w) => { const n = String(w.tags.name || ''), set = new Set(); for (const m of n.matchAll(/\bRER\s*([A-E])\d?\b|ligne ([A-E]) du RER/gi)) set.add((m[1] || m[2]).toUpperCase()); if (/\bEOLE\b/i.test(n)) set.add('E'); return set; };
+  // (nom de la voie ou référence locale ; la ligne de Sceaux et la branche de Roissy sont
+  // le RER B, la plupart des voies du RER D ne le disent que dans local_ref)
+  const rerOf = (w) => {
+    const n = String(w.tags.name || '') + ' | ' + String(w.tags.local_ref || ''), set = new Set();
+    for (const m of n.matchAll(/\bRER\s*([A-E])\d?\b|ligne ([A-E]) du RER/gi)) set.add((m[1] || m[2]).toUpperCase());
+    if (/\bEOLE\b/i.test(n)) set.add('E');
+    if (/Ligne de Sceaux|Roissy 2-RER/i.test(n)) set.add('B');
+    return set;
+  };
   const rer = new Map();
   const rerFor = (line) => {
     if (!rer.has(line)) {
@@ -1125,6 +1434,15 @@ function recalibrate(data, ways) {
   const fixedPairs = new Map(); // ligne|a|b (non orienté) -> points corrigés (a → b)
   const report = { checked: 0, ok: 0, fixed: 0, rejected: 0, byLine: {} };
   const shapeOf = new Map();
+  const candidates = new Map(); // ligne|a|b (non orienté) -> [[mission, tronçon, même sens que a → b]]
+  data.patterns.forEach((p, pi) => {
+    for (let k = 0; k < p.st.length - 1; k++) {
+      const [x, y] = [p.st[k], p.st[k + 1]].sort();
+      const key = p.line + '|' + x + '|' + y;
+      if (!candidates.has(key)) candidates.set(key, []);
+      candidates.get(key).push([pi, k, p.st[k] === x]);
+    }
+  });
   data.patterns.forEach((p, pi) => {
     const P = net.patterns[pi];
     for (let k = 0; k < p.st.length - 1; k++) {
@@ -1135,9 +1453,21 @@ function recalibrate(data, ways) {
         const f = fixedPairs.get(pair);
         if (f && !f.ok) pts = f.a === a ? f.pts : [...f.pts].reverse();
       } else {
-        const leg = net.legPoints(P, k);
-        if (!leg || leg.length < 2 || !leg.every(inZone)) { fixedPairs.set(pair, null); continue; }
         const { idx, g } = ctx(p.line);
+        // tracé de départ : le meilleur des tracés GTFS de ce tronçon (toutes missions),
+        // pas celui de la première mission rencontrée (RER B Massy-Palaiseau → Massy-Verrières :
+        // arrêt d'une mission placé sur le quai du RER C, saut de 470 m à travers le faisceau)
+        let leg = null, legScore = Infinity;
+        for (const [pj, kj, fwd] of candidates.get(pair) || []) {
+          const c0 = net.legPoints(net.patterns[pj], kj);
+          if (!c0 || c0.length < 2) continue;
+          const cxy = fwd ? c0 : [...c0].reverse(); // sens x → y (ordre trié des gares)
+          const c = a < b ? cxy : [...cxy].reverse(); // sens a → b de la mission en cours
+          const dv = resample(c, 25).map((q) => idx(q)).sort((x, y) => x - y);
+          const sc = dv[Math.floor(dv.length * 0.9)] + Math.max(0, dv[dv.length - 1] - 25) * 0.5;
+          if (sc < legScore - 1e-6) { legScore = sc; leg = c; }
+        }
+        if (!leg || leg.length < 2 || !leg.every(inZone)) { fixedPairs.set(pair, null); continue; }
         const samples = resample(leg, 20);
         const raw = samples.map((q) => idx(q));
         const devs = [...raw].sort((x, y) => x - y);

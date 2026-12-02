@@ -61,6 +61,8 @@ export class StationLayer {
     depth.group.add(this.group);
     this.solid = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
     this.glass = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, depthWrite: false });
+    // stations souterraines « vues à travers le sol », comme leurs voies (depth.js)
+    this.ghost = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.62, depthWrite: false });
     this.textures = new Map();
     this.stops = this.collect();
     this.last = null;
@@ -127,7 +129,7 @@ export class StationLayer {
     for (const ch of [...this.group.children]) { this.group.remove(ch); ch.geometry.dispose(); if (ch.material.map) ch.material.dispose(); }
     const dz = this.depth, f = railScale(zoom);
     const pxR = (f * dz.K) / (512 * Math.pow(2, zoom)); // unités locales par pixel (line-offset)
-    const S = { P: [], C: [], I: [] }, G = { P: [], C: [], I: [] };
+    const S0 = { P: [], C: [], I: [] }, G0 = { P: [], C: [], I: [] }, U = { P: [], C: [], I: [] }, UG = { P: [], C: [], I: [] };
     const plates = [];
     this.grid ||= segmentGrid(this.net);
     const shown = (l) => (!this.modes || this.modes.has(l.mode)) && (!this.highlight || this.highlight === l.id);
@@ -153,6 +155,9 @@ export class StationLayer {
       }
       const zMid = prof[prof.length >> 1].z;
       const kind = zMid <= -1.5 ? 'under' : zMid >= 1.5 ? 'viaduct' : 'surface'; // dès 1,5 m : posée sur sa structure, jamais dans le vide
+      // station en tunnel (au-delà de la tête du tunnel) : translucide ; en tranchée : pleine
+      const deep = zMid <= -5.8;
+      const S = deep ? U : S0, G = deep ? UG : G0;
       const off = (RAIL_PX[line.mode] ?? RAIL_PX.rer) * pxR;
       const m0 = off + (d.halfW + d.gap) * uw, m1 = m0 + d.plat * uw, mw = m1 + 0.35 * uw;
       const fz = fit(stop.nb, sa, sb, { m0, m1, mw, vault: d.vault, h: d.h }, zMid, uw, vz, uh);
@@ -234,9 +239,18 @@ export class StationLayer {
         }
       }
     }
-    this.add(S, this.solid, 1);
-    this.add(G, this.glass, 7);
+    this.add(S0, this.solid, 1);
+    this.add(U, this.ghost, 0);
+    this.add(G0, this.glass, 7);
+    this.add(UG, this.glass, 6);
     for (const pl of plates) this.plate(pl);
+    // textures des plaques : gardées pour les stations proches, libérées au-delà de 150
+    // (survol de tout Paris : plus de 900 stations, ≈ 200 Mo de mémoire graphique sinon,
+    // de quoi faire perdre le contexte WebGL sur iPhone)
+    if (this.textures.size > 150) {
+      const used = new Set(plates.map((pl) => pl.name));
+      for (const [name, tex] of this.textures) if (!used.has(name)) { tex.dispose(); this.textures.delete(name); }
+    }
   }
 
   add(B, mat, order) {

@@ -42,13 +42,33 @@ void main() {
   gl_Position = projectionMatrix * modelViewMatrix * vec4(xy, z, 1.0);
 }`;
 
+// Souterrain « vu à travers le sol » (comme une vue en transparence) : passé la tête du
+// tunnel, la voie devient plus claire et translucide ; en surface, sur viaduc et dans la
+// tranchée d'accès, elle reste pleine. On voit ainsi la ligne descendre, entrer sous terre
+// et continuer en souterrain.
 const FRAG_RAIL = `
-uniform vec3 uTint; uniform float uTintAmt; uniform float uAlpha;
+uniform vec3 uTint; uniform float uTintAmt; uniform float uAlpha; uniform float uGhost;
 varying vec3 vColor; varying float vT; varying float vZ;
 void main() {
-  // plus sombre en profondeur (lecture des niveaux)
-  vec3 c = vColor * (1.0 - clamp(-vZ / 150.0, 0.0, 0.18));
-  gl_FragColor = vec4(mix(c, uTint, uTintAmt), uAlpha);
+  float u = 1.0 - smoothstep(-7.5, -5.0, vZ); // 0 : à l'air libre, 1 : en tunnel
+  vec3 c = mix(vColor, vec3(1.0), 0.42 * u);
+  gl_FragColor = vec4(mix(c, uTint, uTintAmt), uAlpha * (1.0 - uGhost * u));
+}`;
+
+// Tranchée d'accès et tête de tunnel : murs de béton de la voie jusqu'au sol, portail.
+const VERT_CUT = `
+attribute vec2 aN;      // normale (avec onglet) dans le plan
+attribute vec2 aT;      // tangente
+attribute vec2 aS;      // travers (× aPx), long (× aPx)
+attribute float aZ;     // altitude du sommet (m)
+attribute float aPx;
+attribute float aShade;
+uniform float uK;
+varying float vShade;
+void main() {
+  vec2 xy = position.xy + (aN * aS.x + aT * aS.y) * aPx * uK;
+  vShade = aShade;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(xy, aZ, 1.0);
 }`;
 
 // Viaducs : tablier sous les voies et piliers jusqu'au sol, à la hauteur réelle.
@@ -77,6 +97,9 @@ const THICK = 1.4;  // épaisseur du tablier (m)
 const PIER = 0.42;  // demi-côté des piliers (× demi-écart des voies)
 const PIER_EVERY = 28; // m entre deux piliers
 const EMBANK = 4.5;   // m : plus bas, la voie repose sur un remblai (murs jusqu'au sol), pas sur des piliers
+const PORTAL = -5.8;  // m : tête du tunnel (rame entièrement sous le sol) ; au-dessus, tranchée ouverte
+const OPENING = 5.0;  // m : hauteur de l'ouverture du portail au-dessus de la voie
+const PARAPET = 0.7;  // m : murs de la tranchée et portail dépassent du sol
 
 export class TrackDepth {
   /**
@@ -91,10 +114,12 @@ export class TrackDepth {
     this.K = 1 / this.O.meterInMercatorCoordinateUnits();
     this.uniforms = { uK: { value: 1 }, uZ: { value: 1 }, uExtra: { value: 0 } };
     const common = { vertexShader: VERT, side: THREE.DoubleSide };
-    this.matCasing = new THREE.ShaderMaterial({ ...common, fragmentShader: FRAG_RAIL, transparent: false, depthWrite: false,
-      uniforms: { ...this.uniforms, uExtra: { value: 1.6 }, uTint: { value: new THREE.Color('#ffffff') }, uTintAmt: { value: 1 }, uAlpha: { value: 1 } } });
-    this.matRail = new THREE.ShaderMaterial({ ...common, fragmentShader: FRAG_RAIL,
-      uniforms: { ...this.uniforms, uTint: { value: new THREE.Color('#ffffff') }, uTintAmt: { value: 0 }, uAlpha: { value: 1 } } });
+    this.matCasing = new THREE.ShaderMaterial({ ...common, fragmentShader: FRAG_RAIL, transparent: true, depthWrite: false,
+      uniforms: { ...this.uniforms, uExtra: { value: 1.6 }, uTint: { value: new THREE.Color('#ffffff') }, uTintAmt: { value: 1 }, uAlpha: { value: 1 }, uGhost: { value: 0.75 } } });
+    this.matRail = new THREE.ShaderMaterial({ ...common, fragmentShader: FRAG_RAIL, transparent: true, depthWrite: false,
+      uniforms: { ...this.uniforms, uTint: { value: new THREE.Color('#ffffff') }, uTintAmt: { value: 0 }, uAlpha: { value: 1 }, uGhost: { value: 0.45 } } });
+    this.matCut = new THREE.ShaderMaterial({ vertexShader: VERT_CUT, fragmentShader: FRAG_STRUCT, side: THREE.DoubleSide,
+      uniforms: { uK: this.uniforms.uK, uColor: { value: new THREE.Color().setStyle('#b9b4ab', THREE.LinearSRGBColorSpace) } } }); // béton
     this.matStruct = new THREE.ShaderMaterial({ vertexShader: VERT_STRUCT, fragmentShader: FRAG_STRUCT, side: THREE.DoubleSide,
       uniforms: { uK: this.uniforms.uK, uColor: { value: new THREE.Color().setStyle('#c9c2b6', THREE.LinearSRGBColorSpace) } } }); // pierre claire (le shader écrit en sRGB, comme les voies)
     // les uniformes partagés (uK, uZ) sont les mêmes objets dans les trois matériaux
@@ -132,6 +157,9 @@ export class TrackDepth {
     const V = { P: [], N: [], T: [], S: [], Z: [], D: [], X: [], H: [], I: [] }; // viaducs
     const vpush = (xy, n, t, sv, z, drop, shade) => { V.P.push(xy[0], xy[1], 0); V.N.push(n[0], n[1]); V.T.push(t[0], t[1]); V.S.push(...sv); V.Z.push(z); V.D.push(drop); V.X.push(px); V.H.push(shade); return V.P.length / 3 - 1; };
     const vquad = (a, b, c, d) => V.I.push(a, b, c, a, c, d);
+    const Cu = { P: [], N: [], T: [], S: [], Z: [], X: [], H: [], I: [] }; // tranchées et portails
+    const cpush = (xy, n, t, sxy, z, shade) => { Cu.P.push(xy[0], xy[1], 0); Cu.N.push(n[0], n[1]); Cu.T.push(t[0], t[1]); Cu.S.push(...sxy); Cu.Z.push(z); Cu.X.push(px); Cu.H.push(shade); return Cu.P.length / 3 - 1; };
+    const cquad = (a, b, c, d) => Cu.I.push(a, b, c, a, c, d);
     const push = (B, xy, n, a, z) => { B.P.push(xy[0], xy[1], 0); B.N.push(n[0], n[1]); B.A.push(...a); B.Z.push(z); B.X.push(px); B.C.push(col.r, col.g, col.b); return B.P.length / 3 - 1; };
     for (const { pts, z } of this.net.lineGeometries3(line.id)) {
       if (!z) continue;
@@ -149,6 +177,7 @@ export class TrackDepth {
           return [n[0] * k, n[1] * k];
         });
         if (Z.some((v) => v > 0.3)) this.viaduct(L, Z, N, vpush, vquad);
+        if (Z.some((v) => v < -0.3) && Z.some((v) => v > PORTAL)) this.cutting(L, Z, N, cpush, cquad);
         // deux voies, chacune en ruban (2 bords)
         for (const side of [-1, 1]) {
           let prev = null;
@@ -175,6 +204,19 @@ export class TrackDepth {
       g.setAttribute('aShade', new THREE.Float32BufferAttribute(V.H, 1));
       g.setIndex(V.I);
       const m = new THREE.Mesh(g, this.matStruct); m.renderOrder = -3;
+      set.push(m);
+    }
+    if (Cu.I.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(Cu.P, 3));
+      g.setAttribute('aN', new THREE.Float32BufferAttribute(Cu.N, 2));
+      g.setAttribute('aT', new THREE.Float32BufferAttribute(Cu.T, 2));
+      g.setAttribute('aS', new THREE.Float32BufferAttribute(Cu.S, 2));
+      g.setAttribute('aZ', new THREE.Float32BufferAttribute(Cu.Z, 1));
+      g.setAttribute('aPx', new THREE.Float32BufferAttribute(Cu.X, 1));
+      g.setAttribute('aShade', new THREE.Float32BufferAttribute(Cu.H, 1));
+      g.setIndex(Cu.I);
+      const m = new THREE.Mesh(g, this.matCut); m.renderOrder = -3;
       set.push(m);
     }
     const geo = (B) => {
@@ -242,6 +284,73 @@ export class TrackDepth {
       }
       s0 += len;
     }
+  }
+
+  /**
+   * Entrée d'un tunnel, comme sur une vue aérienne : la voie descend dans une tranchée
+   * ouverte (murs de béton de la voie jusqu'au sol, un peu au-dessus), puis passe sous la
+   * tête du tunnel (piédroits et linteau) là où la rame est entièrement sous le sol.
+   */
+  cutting(L, Z, N, cpush, cquad) {
+    const n = L.length, W = DECK, F = DECK + 0.7; // intérieur des murs, extérieur du portail
+    const tan = (a, b) => norm([b[0] - a[0], b[1] - a[1]]);
+    const lerp = (i, f) => [L[i][0] + (L[i + 1][0] - L[i][0]) * f, L[i][1] + (L[i + 1][1] - L[i][1]) * f];
+    const OPEN = -0.3;
+    for (let i = 0; i < n - 1; i++) {
+      const za = Z[i], zb = Z[i + 1];
+      const inA = za < OPEN && za > PORTAL, inB = zb < OPEN && zb > PORTAL;
+      const t = tan(L[i], L[i + 1]), nn = [t[1], -t[0]];
+      // portion de segment en tranchée (entre le sol et la tête du tunnel)
+      const cut = (zt) => (zb - za ? (zt - za) / (zb - za) : 0);
+      let f0 = 0, f1 = 1;
+      if (!inA && !inB) {
+        // le segment traverse toute la tranchée d'un coup (rampe raide) ou ne la touche pas
+        if (!((za >= OPEN && zb <= PORTAL) || (zb >= OPEN && za <= PORTAL))) { this.portal(L, Z, i, za, zb, t, nn, lerp, cpush, cquad); continue; }
+      }
+      if (za >= OPEN) f0 = cut(OPEN); else if (za <= PORTAL) f0 = cut(PORTAL);
+      if (zb >= OPEN) f1 = cut(OPEN); else if (zb <= PORTAL) f1 = cut(PORTAL);
+      const A = { p: lerp(i, f0), z: za + (zb - za) * f0 }, B = { p: lerp(i, f1), z: za + (zb - za) * f1 };
+      const nA = f0 === 0 ? N[i] : nn, nB = f1 === 1 ? N[i + 1] : nn;
+      const v = (E, nE, x, z, sh) => cpush(E.p, nE, t, [x, 0], z, sh);
+      for (const x of [-W, W]) cquad(v(A, nA, x, A.z - 0.3, 0.62), v(B, nB, x, B.z - 0.3, 0.62), v(B, nB, x, PARAPET, 0.85), v(A, nA, x, PARAPET, 0.85));
+      // dessus des murs (couronnement) et fond de la tranchée
+      for (const x of [-W, W]) { const o = x > 0 ? 0.35 : -0.35; cquad(v(A, nA, x, PARAPET, 1), v(B, nB, x, PARAPET, 1), v(B, nB, x + o, PARAPET, 1), v(A, nA, x + o, PARAPET, 1)); }
+      cquad(v(A, nA, -W, A.z - 0.3, 0.45), v(B, nB, -W, B.z - 0.3, 0.45), v(B, nB, W, B.z - 0.3, 0.45), v(A, nA, W, A.z - 0.3, 0.45));
+      this.portal(L, Z, i, za, zb, t, nn, lerp, cpush, cquad);
+    }
+  }
+
+  /** Tête de tunnel là où le segment i franchit la profondeur PORTAL. */
+  portal(L, Z, i, za, zb, t, nn, lerp, cpush, cquad) {
+    if ((za > PORTAL) === (zb > PORTAL)) return;
+    // vrai tunnel seulement : côté profond, la voie descend nettement plus bas (2 m) dans les
+    // 250 m sans remonter ; une voie qui oscille autour de −6 m (tranchée couverte, rampe
+    // hésitante) n'a pas une tête de tunnel à chaque passage
+    {
+      const dir = zb < za ? 1 : -1;
+      let j = dir > 0 ? i + 1 : i, d = 0, low = Infinity, ok = false;
+      while (j >= 0 && j < L.length && d < 250) {
+        if (Z[j] > PORTAL + 0.01) break;
+        low = Math.min(low, Z[j]);
+        if (low <= PORTAL - 2) { ok = true; break; }
+        const k = j + dir;
+        if (k < 0 || k >= L.length) break;
+        d += Math.hypot(L[k][0] - L[j][0], L[k][1] - L[j][1]);
+        j = k;
+      }
+      if (!ok) return;
+    }
+    const f = (PORTAL - za) / (zb - za), p = lerp(i, f), W = DECK, F = DECK + 0.7;
+    const top = PORTAL + OPENING;
+    const v = (x, z, sh) => cpush(p, nn, t, [x, 0], z, sh);
+    const face = (x0, x1, z0, z1, sh) => cquad(v(x0, z0, sh), v(x1, z0, sh), v(x1, z1, sh), v(x0, z1, sh));
+    face(-F, -W, PORTAL - 0.3, PARAPET, 0.95); // piédroits
+    face(W, F, PORTAL - 0.3, PARAPET, 0.95);
+    if (top < PARAPET) face(-F, F, top, PARAPET, 0.95); // linteau
+    // intérieur sombre de l'ouverture, sur le premier mètre du tunnel (profondeur)
+    const dir = zb < za ? 1 : -1, d = 0.6 * dir;
+    const w = (x, y, z) => cpush(p, nn, t, [x, y], z, 0.25);
+    cquad(w(-W, 0, top), w(W, 0, top), w(W, d, top), w(-W, d, top));
   }
 
   /** Lignes affichées (filtres Métro / RER / Train, ligne mise en évidence). */

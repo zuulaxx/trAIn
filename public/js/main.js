@@ -1,10 +1,10 @@
 import { Network, distance } from './network.js';
 import { LiveState, STATUS } from './live.js';
 import { vehicleIcon, arrowIcon, badgeHTML, tagIcon, glIcon, glBadgeHTML } from './icons.js';
-import { TrainLayer, footprint, visualLengths, verticalScale, shownZ } from './models.js';
+import { TrainLayer, footprint, visualLengths, verticalScale, shownZ, exaggeration, offset } from './models.js';
 import { railOffsetExpr, RAIL_PX } from './tracks.js';
 import { Mainline, CATS, BRANDS } from './mainline.js';
-import { MainlineLayer, glFootprint, consistSVG } from './mainline-models.js';
+import { MainlineLayer, glFootprint, consistSVG, GL_LANE_M } from './mainline-models.js';
 import { initSheet } from './sheet.js';
 import { BoardDetector, project, dist as gdist } from './locate.js';
 import { summarize, headway, headwayTxt, topDests, GL_GROUPS, LATE_IDF, LATE_GL } from './stats.js';
@@ -304,8 +304,9 @@ function addNetworkLayers() {
   map.addLayer({
     id: 'veh-tag', type: 'symbol', source: 'vehicles', minzoom: MODEL_Z,
     layout: {
+      // toujours affichées, mais les noms (destinations, gares) les évitent au lieu de passer dessous
       'icon-image': ['get', 'tag'], 'icon-size': tagSize, 'icon-anchor': 'bottom', 'icon-offset': [0, -10],
-      'icon-allow-overlap': true, 'icon-ignore-placement': true, 'symbol-sort-key': ['get', 'rank'],
+      'icon-allow-overlap': true, 'icon-ignore-placement': false, 'symbol-sort-key': ['get', 'rank'],
       'icon-pitch-alignment': 'viewport',
     },
   });
@@ -318,8 +319,11 @@ function addNetworkLayers() {
     paint: { 'text-color': '#0b1f3a', 'text-halo-color': '#fff', 'text-halo-width': 2.5 },
   });
 
-  // Noms des gares au-dessus des pastilles et des rames (mais sous les étiquettes des rames)
+  // Placement de haut en bas : étiquettes des rames, puis noms des gares, puis destinations
+  // des rames (les moins importantes, retirées en premier) ; plus de chevauchements dans
+  // les grandes gares
   map.moveLayer('station-labels', 'veh-tag');
+  map.moveLayer('veh-label', 'station-labels');
 
   applyFilters();
   bindMapEvents();
@@ -392,7 +396,11 @@ function updateVehicles(force = false) {
   const t = performance.now();
   const zoom = map.getZoom();
   const models = zoom >= MODEL_Z;
-  const interval = models ? 90 : 160;
+  // fréquence de mise à jour selon le zoom : un train (≈ 25 m/s) ne doit pas avancer de plus
+  // d'un demi-pixel entre deux mises à jour ; vue d'ensemble : 600 ms au lieu de 160 (moins
+  // de calcul et de batterie sur téléphone, mouvement identique à l'œil)
+  const mpp = (40075016.686 * 0.658) / (512 * Math.pow(2, zoom));
+  const interval = Math.min(600, Math.max(models ? 90 : 120, 24 * mpp));
   if (!force && t - lastUpdate < interval) return;
   lastUpdate = t;
   const now = nowSec();
@@ -448,7 +456,13 @@ function updateVehicles(force = false) {
   // Grandes lignes
   const gl3d = [];
   if (gl && modes.has('gl') && !highlight) {
-    for (let x of gl.positions(now)) {
+    // trains à quai dans une même gare (terminus parisiens : 5 à 15 à la fois) : répartis
+    // sur des voies voisines au lieu d'être tous dessinés au même point
+    const glList = [...gl.positions(now)];
+    const atSt = new Map();
+    for (const x of glList) if (x.s.kind === 'station') { const k = x.s.st; if (!atSt.has(k)) atSt.set(k, []); atSt.get(k).push(x); }
+    for (const g of atSt.values()) if (g.length > 1) g.sort((a, b) => (a.tr.id < b.tr.id ? -1 : 1)).forEach((x, i) => { x.lane = i - (g.length - 1) / 2; });
+    for (let x of glList) {
       if (ab?.type === 'gltrain' && (x.tr.id === ab.id || x.with?.includes(ab.id))) {
         x = { ...x, s: aboardView(x.s) };
         loc.trainPos = [x.s.lon, x.s.lat];
@@ -467,7 +481,7 @@ function updateVehicles(force = false) {
           bearing: s.bearing, moving: s.kind === 'moving', halo: isSel ? 'sel' : s.delay >= 300 ? 'delay' : '', color: tr.color,
           um: isSel ? zoneRadius(s, tr.hs ? 'hs' : 'gl') : 0, rank: isSel ? 100 : 3, label: '→ ' + gl.destName(tr),
         },
-        geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
+        geometry: { type: 'Point', coordinates: x.lane ? offset([s.lon, s.lat], (s.bearing || 0) + 90, x.lane * GL_LANE_M * exaggeration(zoom).w) : [s.lon, s.lat] },
       });
       if (models && s.lon > bounds[0] && s.lon < bounds[2] && s.lat > bounds[1] && s.lat < bounds[3]) {
         gl3d.push({ ...x, selected: isSel });
@@ -627,6 +641,19 @@ function reattachSelection() {
 }
 
 // ------------------------------------------------------------------ données temps réel
+/** Réponse JSON du serveur, ou erreur au message lisible (page d'erreur HTML, coupure…). */
+async function readJson(res) {
+  const data = await res.json().catch(() => null);
+  if (data) return data;
+  throw new Error(res.ok ? 'réponse illisible du serveur' : res.status >= 500 ? 'serveur indisponible, nouvel essai automatique' : 'erreur ' + res.status);
+}
+/** Message d'erreur réseau en français (« Failed to fetch » → pas de connexion…). */
+function netMessage(e) {
+  if (!navigator.onLine) return 'pas de connexion internet';
+  if (e instanceof TypeError) return 'serveur injoignable, nouvel essai automatique';
+  return e.message;
+}
+
 async function poll() {
   try {
     const t0 = Date.now();
@@ -634,7 +661,7 @@ async function poll() {
     const t1 = Date.now();
     const st = Number(res.headers.get('x-server-time'));
     if (st) clockOffset = st + (t1 - t0) / 2 - t1;
-    const data = await res.json();
+    const data = await readJson(res);
     if (!res.ok) {
       if (data.loading && !lastData) {
         // Serveur en train de récupérer les premières données : nouvel essai rapide
@@ -656,7 +683,7 @@ async function poll() {
     if (lastError) { lastError = null; toast('Connexion au temps réel rétablie'); }
   } catch (e) {
     console.error(e);
-    if (!lastError) toast('Temps réel momentanément indisponible : ' + e.message, true, 8000);
+    if (!lastError) toast('Temps réel momentanément indisponible : ' + netMessage(e), true, 8000);
     lastError = e;
   }
   schedulePoll(lastError ? 10_000 : nextPollMs());
@@ -689,7 +716,7 @@ async function pollGl() {
   clearTimeout(glTimer);
   try {
     const res = await fetch('api/gl', { cache: 'no-store' });
-    const data = await res.json();
+    const data = await readJson(res);
     if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
     if (data.t !== glLast) {
       glLast = data.t;
@@ -700,7 +727,7 @@ async function pollGl() {
     glError = null;
   } catch (e) {
     console.error(e);
-    if (!glError) toast('Grandes lignes momentanément indisponibles : ' + e.message, true, 6000);
+    if (!glError) toast('Grandes lignes momentanément indisponibles : ' + netMessage(e), true, 6000);
     glError = e;
   }
   glTimer = setTimeout(pollGl, glError ? 30_000 : nextGlPollMs());
@@ -1859,7 +1886,7 @@ async function start() {
     fetch('data/network.json'),
     fetch('data/france.json').then((r) => (r.ok ? r.json() : null)).catch(() => null),
   ]);
-  net = new Network(await res.json());
+  net = new Network(await readJson(res));
   if (geo) gl = new Mainline(geo);
   live = new LiveState(net);
   renderLegend();
@@ -1970,4 +1997,10 @@ window.trAIn = {
     return null;
   },
 };
-start().catch((e) => { console.error(e); toast('Impossible de charger le réseau : ' + e.message, true, 0); });
+// réseau mobile coupé au lancement (tunnel, ascenseur…) : nouvel essai automatique
+function startFailed(e) {
+  console.error(e);
+  toast('Impossible de charger le réseau : ' + netMessage(e) + '. Nouvel essai dans 5 s…', true, 6000);
+  setTimeout(() => start().catch(startFailed), 5000);
+}
+start().catch(startFailed);

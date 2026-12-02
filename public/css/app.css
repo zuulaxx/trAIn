@@ -575,6 +575,7 @@ button { font: inherit; color: inherit; cursor: pointer; -webkit-user-select: no
   .maplibregl-ctrl-group .maplibregl-ctrl-zoom-in, .maplibregl-ctrl-group .maplibregl-ctrl-zoom-out { display: none; } /* pincer pour zoomer */
   .maplibregl-ctrl-group .maplibregl-ctrl-compass { border-top: 0; }
   body:has(#panel:not([hidden])) .maplibregl-ctrl-bottom-right { opacity: 0; pointer-events: none; }
+  .maplibregl-ctrl-bottom-left .maplibregl-ctrl-scale { display: none; } /* caché sous les filtres sur téléphone */
 
   /* feuille glissante */
   .panel {
