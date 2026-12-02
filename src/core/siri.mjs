@@ -81,6 +81,29 @@ export function compactJourney(j, now) {
 }
 
 /**
+ * Doublons du flux IDFM (depuis décembre 2026) : chaque course SNCF (RER, Transilien) y
+ * figure deux fois, sous le même identifiant avec deux préfixes, « SNCF:… » (suivie en
+ * temps réel : passages réels, retards, signaux) et « SNCF_MAGENTA_PRD:… » (copie de
+ * l'horaire publiée la nuit, jamais mise à jour). Afficher les deux doublait les RER sur
+ * la carte, la moitié figés sur leur horaire. Par ligne et identifiant, on garde la
+ * course mise à jour le plus récemment (à égalité, pas la copie « _PRD »).
+ * @param {Array} list courses compactes ([id, ligne, …, rec])
+ * @returns {{ list: Array, dup: number }}
+ */
+export function dedupeJourneys(list) {
+  const best = new Map();
+  const key = (j) => j[1] + '|' + String(j[0]).slice(String(j[0]).indexOf(':') + 1);
+  const score = (j) => [j[6] ?? -Infinity, /_PRD:/.test(j[0]) ? 0 : 1];
+  for (const j of list) {
+    const k = key(j), cur = best.get(k);
+    if (!cur) { best.set(k, j); continue; }
+    const [a1, b1] = score(j), [a2, b2] = score(cur);
+    if (a1 > a2 || (a1 === a2 && b1 > b2)) best.set(k, j);
+  }
+  return { list: [...best.values()], dup: list.length - best.size };
+}
+
+/**
  * Découpe un flux texte JSON en objets « course » sans tout charger en mémoire.
  * Les courses sont les éléments des tableaux "EstimatedVehicleJourney": [ {course}, ... ].
  */
@@ -180,11 +203,12 @@ export async function fetchLive({ apiKey, fetch: f = fetch, url = PRIM_ET_URL, t
   splitter.push(decoder.decode());
   const m = head.match(/"ResponseTimestamp":"([^"]+)"/);
   if (m) src = ts(m[1]);
+  const { list, dup } = dedupeJourneys(out);
   return {
     t: now,
     src: src ?? now,
-    stats: { total, kept: out.length, ms: Date.now() - started, quota: num(res.headers.get('x-ratelimit-remaining-day')), reset: num(res.headers.get('ratelimit-reset')) },
-    j: out,
+    stats: { total, kept: list.length, dup, ms: Date.now() - started, quota: num(res.headers.get('x-ratelimit-remaining-day')), reset: num(res.headers.get('ratelimit-reset')) },
+    j: list,
   };
 }
 

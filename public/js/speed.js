@@ -86,7 +86,8 @@ export class SpeedMeter {
    * @returns {{ status: 'wait'|'ok'|'stale'|'imprecise'|'nodoppler'|'lost', kmh: number|null, sigma: number|null }}
    *   kmh : vitesse à afficher (arrondie au km/h), sigma : incertitude (km/h).
    *   wait : pas encore de relevé ; imprecise : position trop imprécise (pas de GPS) ;
-   *   nodoppler : l'appareil ne donne pas de vitesse GPS ; lost : plus de signal.
+   *   nodoppler : pas de vitesse GPS (à l'arrêt ou à l'intérieur : l'iPhone ne la donne qu'en
+   *   mouvement, avec le signal des satellites) ; lost : plus de signal.
    */
   read(now) {
     const none = (status) => ({ status, kmh: null, sigma: null });

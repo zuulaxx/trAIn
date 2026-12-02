@@ -74,7 +74,8 @@ pour l'activer (la localisation est demandée), toucher à nouveau pour l'arrêt
 - **À l'arrêt : 0 km/h** (le bruit du GPS ne fait pas croire à un déplacement).
 - **Sans GPS, pas de chiffre faux** : le compteur dit pourquoi. « Pas de signal GPS »
   (métro souterrain, tunnel, intérieur), « GPS trop imprécis » (ordinateur : position par
-  le Wi-Fi), « Vitesse GPS non fournie » (appareil qui ne la donne pas). Calculer la
+  le Wi-Fi), « En attente de mouvement » (à l'arrêt ou à l'intérieur : le téléphone ne
+  donne la vitesse GPS qu'en mouvement, avec le signal des satellites). Calculer la
   vitesse à partir des positions a été essayé et écarté : avec un GPS de téléphone, elle
   ne tient pas 2 km/h (jusqu'à 48 km/h d'erreur sur un métro qui s'arrête en station).
 
