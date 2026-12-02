@@ -460,7 +460,7 @@ function updateVehicles(force = false) {
     // sur des voies voisines au lieu d'être tous dessinés au même point
     const glList = [...gl.positions(now)];
     const atSt = new Map();
-    for (const x of glList) if (x.s.kind === 'station') { const k = x.s.st; if (!atSt.has(k)) atSt.set(k, []); atSt.get(k).push(x); }
+    for (const x of glList) if (x.s.kind === 'station' && !onVoie(x)) { const k = x.s.st; if (!atSt.has(k)) atSt.set(k, []); atSt.get(k).push(x); }
     for (const g of atSt.values()) if (g.length > 1) g.sort((a, b) => (a.tr.id < b.tr.id ? -1 : 1)).forEach((x, i) => { x.lane = i - (g.length - 1) / 2; });
     for (let x of glList) {
       if (ab?.type === 'gltrain' && (x.tr.id === ab.id || x.with?.includes(ab.id))) {
@@ -638,6 +638,12 @@ function reattachSelection() {
     if (d < 1500 && (!best || d < best.d)) best = { d, id: j.id };
   }
   if (best) selected.id = best.id;
+}
+
+/** Train à quai sur sa voie annoncée (voies.json) : déjà à sa place, pas de décalage. */
+function onVoie(x) {
+  const p = x.s.path?.platform;
+  return !!p && (x.s.f === 0 ? p.a : x.s.f === 1 ? p.b : false);
 }
 
 // ------------------------------------------------------------------ données temps réel
@@ -1882,12 +1888,13 @@ function renderLegend() {
 
 // ------------------------------------------------------------------ démarrage
 async function start() {
-  const [res, geo] = await Promise.all([
+  const [res, geo, voies] = await Promise.all([
     fetch('data/network.json'),
     fetch('data/france.json').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    fetch('data/voies.json').then((r) => (r.ok ? r.json() : null)).catch(() => null),
   ]);
   net = new Network(await readJson(res));
-  if (geo) gl = new Mainline(geo);
+  if (geo) gl = new Mainline(geo, voies);
   live = new LiveState(net);
   renderLegend();
   const ready = () => {

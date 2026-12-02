@@ -383,8 +383,13 @@ En vue 3D (à partir du zoom 14,5), chaque ligne est posée à sa **hauteur rée
   Paris-Bercy → Sens 112 km. Là où les tracés publiés ont un trou, le trajet est une ligne
   droite (2 tronçons sur 1 466). Les petits crochets de raccord entre le point d'une gare
   et les voies (185 tronçons, Paris Gare de Lyon) sont retirés : un train à quai n'est plus
-  plié en équerre. Plusieurs trains à quai dans la même gare (terminus parisiens) sont
-  dessinés côte à côte, sur des voies voisines, au lieu d'être superposés.
+  plié en équerre.
+- **Voie à quai** : un train à quai est posé sur la voie annoncée par la SNCF (Paris Bercy
+  voie S, Gare de Lyon voie K, Saint-Lazare voie 22…), d'après les voies d'OpenStreetMap
+  (`railway:track_ref`, 60 gares d'Île-de-France, `public/data/voies.json`). Au départ il
+  suit sa voie jusqu'au raccord avec son trajet, à l'arrivée il rejoint sa voie de même.
+  Sans voie annoncée (ou inconnue d'OSM : « Hall 1 », numérotation différente), les
+  trains à quai d'une même gare sont dessinés côte à côte.
 - **Sens de circulation** : à gauche, comme sur tout le réseau français, et à droite en
   Alsace-Moselle.
 - **Temps réel** : le flux SNCF est renouvelé toutes les ≈ 95 s. Le serveur le récupère

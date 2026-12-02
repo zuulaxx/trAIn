@@ -114,6 +114,47 @@ export function dejog(pts, w) {
   return { pts: P, w: W };
 }
 
+/** Poids de chaque segment d'un WPath (lus sur ses distances-temps cumulées). */
+function segWeights(P) {
+  const w = [];
+  for (let i = 1; i < P.pts.length; i++) { const d = P.cum[i] - P.cum[i - 1]; w.push(d > 0 ? (P.wc[i] - P.wc[i - 1]) / d : 1); }
+  return w;
+}
+
+/**
+ * Raccorde un trajet à une voie à quai. Départ (atEnd = false) : de l'arrêt sur la voie
+ * (point de la voie le plus proche de la gare) jusqu'à son bout côté trajet, puis le
+ * trajet à partir de son point le plus proche de ce bout. Arrivée : l'inverse. Renvoie
+ * null si la voie ne rejoint pas le trajet (à plus de 150 m).
+ */
+export function joinVoie(pts, w, voie, stationPt, atEnd) {
+  if (!voie || voie.length < 2 || !stationPt) return null;
+  const P = atEnd ? [...pts].reverse() : pts, W = atEnd ? [...w].reverse() : w;
+  const cum = [0]; for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + distance(P[i - 1], P[i]));
+  // point du trajet à ≈ 1 km de la gare : la voie s'en approche par son bout « sortie »
+  let ai = P.findIndex((_, i) => cum[i] >= Math.min(1000, cum[cum.length - 1]));
+  if (ai < 0) ai = P.length - 1;
+  const ahead = P[ai];
+  const ends = [voie[0], voie[voie.length - 1]];
+  const exitFirst = distance(ends[0], ahead) < distance(ends[1], ahead);
+  const V = exitFirst ? [...voie].reverse() : voie; // de l'intérieur de la gare vers la sortie
+  // arrêt : point de la voie le plus proche de la gare
+  let si = 0, sd = Infinity;
+  V.forEach((q, i) => { const d = distance(q, stationPt); if (d < sd) { sd = d; si = i; } });
+  if (sd > 300) return null;
+  const exit = V[V.length - 1];
+  // raccord : point du trajet le plus proche de la sortie de la voie, dans les 2 premiers km
+  let ji = -1, jd = Infinity;
+  for (let i = 0; i < P.length && cum[i] <= 2000; i++) { const d = distance(P[i], exit); if (d < jd) { jd = d; ji = i; } }
+  if (ji < 0 || jd > 150) return null;
+  const head = V.slice(si);
+  const outPts = [...head, ...P.slice(ji + (distance(P[ji], exit) < 1 ? 1 : 0))];
+  const outW = [...head.slice(1).map(() => 1), ...(distance(P[ji], exit) < 1 ? [] : [1]), ...W.slice(ji)];
+  outW.length = outPts.length - 1;
+  for (let i = 0; i < outW.length; i++) if (outW[i] == null) outW[i] = 1;
+  return atEnd ? { pts: outPts.reverse(), w: outW.reverse() } : { pts: outPts, w: outW };
+}
+
 class WPath extends Path {
   constructor(pts, weights) {
     super(pts);
@@ -171,8 +212,10 @@ export function coherentTimes(stops) {
 }
 
 export class Mainline {
-  constructor(geo) {
+  constructor(geo, voies = null) {
     this.geo = geo;
+    this.voies = voies || {}; // voies à quai : { uic: { voie: polyligne encodée } } (fix-osm.mjs)
+    this._voies = new Map();
     this.stations = {};
     for (const [uic, [name, lon, lat, paris]] of Object.entries(geo.stations)) {
       this.stations[uic] = { id: uic, name, lon, lat, paris: !!paris, key: normalize(name) };
@@ -228,6 +271,38 @@ export class Mainline {
   }
 
   stationPt(uic) { const s = this.stations[uic]; return s ? [s.lon, s.lat] : null; }
+
+  /** Polyligne de la voie `q` (« S », « Voie 12 ») de la gare `uic`, ou null. */
+  voie(uic, q) {
+    if (!q) return null;
+    const ref = String(q).toUpperCase().replace(/^VOIE\s*/, '').replace(/\s+/g, '');
+    const enc = this.voies[uic]?.[ref];
+    if (!enc) return null;
+    const k = uic + '|' + ref;
+    if (!this._voies.has(k)) this._voies.set(k, decodePolyline(enc));
+    return this._voies.get(k);
+  }
+
+  /**
+   * Trajet entre deux gares, raccordé aux voies à quai annoncées : le train part de sa
+   * voie (Paris Bercy voie S, Gare de Lyon voie K…), la suit jusqu'au raccord avec le
+   * trajet, et arrive de même sur sa voie. Sans voie connue : le trajet tel quel.
+   */
+  platformLeg(base, a, qa, b, qb) {
+    if (!base || base.pts.length < 2) return base;
+    const va = this.voie(a, qa), vb = this.voie(b, qb);
+    if (!va && !vb) return base;
+    const key = a + '|' + qa + '>' + b + '|' + qb + '|' + base.pts.length + '|' + base.length.toFixed(0);
+    this._plat ||= new Map();
+    if (this._plat.has(key)) return this._plat.get(key);
+    let pts = base.pts, w = segWeights(base);
+    if (va) { const r = joinVoie(pts, w, va, this.stationPt(a), false); if (r) ({ pts, w } = r); }
+    if (vb) { const r = joinVoie(pts, w, vb, this.stationPt(b), true); if (r) ({ pts, w } = r); }
+    const path = new WPath(pts, w);
+    path.platform = { a: !!va, b: !!vb };
+    this._plat.set(key, path);
+    return path;
+  }
 
   /** Tracé entre deux gares consécutives. */
   legPath(a, b, hs) {
@@ -310,7 +385,10 @@ export class Mainline {
       tr.arrDelay = tr.last.A - tr.last.aA;
       tr.route_ = stops.filter((s) => !s.x && this.stations[s.st]?.lon != null);
       tr.legs = [];
-      for (let k = 0; k < tr.route_.length - 1; k++) tr.legs.push(this.legPath(tr.route_[k].st, tr.route_[k + 1].st, tr.hs));
+      for (let k = 0; k < tr.route_.length - 1; k++) {
+        const a = tr.route_[k], b = tr.route_[k + 1];
+        tr.legs.push(this.platformLeg(this.legPath(a.st, b.st, tr.hs), a.st, a.qD || a.qA, b.st, b.qA || b.qD));
+      }
       next.set(id, tr);
     }
     // Rames couplées (TGV en unité multiple) : tronçon commun
