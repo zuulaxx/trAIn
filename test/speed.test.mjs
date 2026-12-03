@@ -54,6 +54,23 @@ test('vitesse Doppler : à 2 km/h près à pied, à vélo, en train (95 % des re
   }
 });
 
+test('à bord d\'un train : position annoncée à ±50-150 m mais vitesse GPS affichée', () => {
+  // caisse métallique : précision de position médiocre, vitesse Doppler toujours bonne
+  for (const acc of [45, 80, 150]) {
+    const fx = track({ v: (t) => Math.min(30, 0.6 * t), duration: 200, acc, posNoise: acc / 2, dopNoise: 0.35, seed: acc });
+    const m = new SpeedMeter();
+    let shown = 0, worst = 0;
+    for (const f of fx) {
+      const r = m.push(f);
+      if (f.t < 5) continue;
+      assert.notEqual(r.status, 'imprecise', `±${acc} m : « GPS trop imprécis » à t=${f.t}`);
+      if (r.kmh != null) { shown++; worst = Math.max(worst, Math.abs(r.kmh - f.truth * 3.6)); }
+    }
+    assert.ok(shown > 180, `±${acc} m : vitesse affichée ${shown} fois`);
+    assert.ok(worst <= 4, `±${acc} m : erreur max ${worst.toFixed(1)} km/h`);
+  }
+});
+
 test('à l\'arrêt : 0 km/h malgré le bruit du GPS', () => {
   const m = new SpeedMeter();
   let last;

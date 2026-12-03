@@ -7,6 +7,13 @@ keep_vars = true
 # Fonctionne avec l'offre gratuite de Cloudflare : le traitement lourd du flux
 # IDFM est fait par le serveur temps réel (voir render.yaml et le README).
 
+# Avant chaque mise en ligne : public/version.json (version du site = numéro de la dernière
+# pull request fusionnée, avec sa date), affiché en touchant le logo. Ne fait jamais échouer
+# le déploiement.
+[build]
+command = "node scripts/version.mjs"
+watch_dir = "scripts"
+
 [assets]
 directory = "./public"
 binding = "ASSETS"

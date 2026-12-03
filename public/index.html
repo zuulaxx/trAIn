@@ -25,9 +25,13 @@
   <a class="skip" href="#search">Aller à la recherche</a>
 
   <header class="topbar" role="banner">
-    <div class="brand glass" aria-label="trAIn">
+    <button id="brand" class="brand glass" type="button" aria-label="trAIn : version du site" aria-expanded="false" aria-controls="about">
       <span class="logo" aria-hidden="true"><svg viewBox="0 0 32 32"><rect x="5" y="3.5" width="22" height="20" rx="6" fill="#fff"/><rect x="8.5" y="7" width="15" height="7.5" rx="2" fill="#12305c"/><circle cx="11.5" cy="19" r="1.9" fill="#12305c"/><circle cx="20.5" cy="19" r="1.9" fill="#12305c"/><path d="M10 24.5l-2.6 3.6M22 24.5l2.6 3.6" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg></span>
       <span class="name">tr<b>AI</b>n</span>
+    </button>
+    <div id="about" class="about glass" role="dialog" aria-label="Version du site" hidden>
+      <div class="about-name">tr<b>AI</b>n</div>
+      <div id="about-ver" class="about-ver">Version…</div>
     </div>
 
     <div class="search" role="search">

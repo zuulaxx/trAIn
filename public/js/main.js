@@ -2043,6 +2043,34 @@ function renderSpeed(note) {
 }
 
 $('#speed').addEventListener('click', () => (spd.watch == null ? speedStart() : speedStop()));
+
+// ------------------------------------------------------------------ version du site (logo)
+// Version = numéro de la dernière pull request fusionnée, date = heure de sa fusion
+// (public/version.json, écrit au déploiement par scripts/version.mjs). Les mises à jour
+// quotidiennes des données n'en changent pas : leur état est en haut à droite.
+const about = { loaded: false };
+async function loadVersion() {
+  const el = $('#about-ver');
+  try {
+    const r = await fetch('version.json', { cache: 'no-cache' });
+    if (!r.ok) throw new Error(r.status);
+    const v = await r.json();
+    const d = new Date(v.date);
+    if (!Number.isFinite(v.pr) || Number.isNaN(d.getTime())) throw new Error('version.json invalide');
+    const day = d.toLocaleDateString('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'long', year: 'numeric' });
+    const hm = d.toLocaleTimeString('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' });
+    el.innerHTML = `<b>Version ${v.pr}</b><br>Mise à jour du site<br>le ${esc(day)} à ${esc(hm)}`;
+    about.loaded = true;
+  } catch { el.textContent = 'Version inconnue'; }
+}
+function toggleAbout(open = $('#about').hidden) {
+  $('#about').hidden = !open;
+  $('#brand').setAttribute('aria-expanded', String(open));
+  if (open && !about.loaded) loadVersion();
+}
+$('#brand').addEventListener('click', (e) => { e.stopPropagation(); toggleAbout(); });
+document.addEventListener('pointerdown', (e) => { if (!$('#about').hidden && !e.target.closest('#about, #brand')) toggleAbout(false); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#about').hidden) toggleAbout(false); });
 // réactivé à l'ouverture s'il était allumé et que la localisation est déjà autorisée
 (async () => {
   let on = false;

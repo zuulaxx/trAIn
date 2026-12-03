@@ -19,15 +19,20 @@
  * À l'arrêt, sous le seuil de mouvement détectable : 0 km/h.
  */
 
-const MAX_SIGMA = 0.55;      // m/s (≈ 2 km/h) : au-delà, vitesse pas assez sûre pour l'afficher
-const MAX_ACC = 65;          // m : précision de position au-delà de laquelle un relevé est ignoré
+const MAX_SIGMA = 0.85;      // m/s (≈ 3 km/h) : au-delà, vitesse pas assez sûre pour l'afficher
+const MAX_ACC = 65;          // m : relevé sans vitesse GPS ignoré au-delà (position Wi-Fi)
+// Relevé AVEC vitesse GPS : accepté jusqu'à 300 m. Dans un train (caisse métallique, vitres
+// athermiques), le téléphone annonce souvent une position à ±50 à 150 m alors que la vitesse
+// Doppler reste bonne : elle vient du décalage de fréquence des satellites, pas de la
+// position. Un téléphone sans satellites (Wi-Fi seul) ne donne pas de vitesse du tout.
+const MAX_ACC_DOPPLER = 300;
 const STALE_S = 6;           // s sans relevé : valeur grisée
 const LOST_S = 15;           // s sans relevé : plus de signal
 const ALPHA = 0.55, BETA = 0.18; // filtre alpha-bêta de la vitesse Doppler
 const MAX_ACCEL = 3;         // m/s² : accélération maximale d'un véhicule terrestre
 
 /** Précision (m/s) d'une vitesse Doppler brute selon la précision de la position (m). */
-export function dopplerSigma(acc) { return Math.max(0.2, 0.15 + 0.013 * acc); }
+export function dopplerSigma(acc) { return Math.max(0.2, 0.2 + 0.004 * acc); }
 
 export class SpeedMeter {
   constructor() { this.reset(); }
@@ -53,10 +58,10 @@ export class SpeedMeter {
     this.lastT = f.t;
     if (this.firstT == null) this.firstT = f.t;
     const acc = Number.isFinite(f.acc) && f.acc > 0 ? f.acc : 999;
-    if (acc > MAX_ACC) { this.badRun++; return this.read(f.t); }
+    const sp = Number.isFinite(f.speed) && f.speed >= 0 ? f.speed : null; // iOS : −1 si inconnue
+    if (acc > (sp == null ? MAX_ACC : MAX_ACC_DOPPLER)) { this.badRun++; return this.read(f.t); }
     this.badRun = 0;
     this.lastGood = f.t;
-    const sp = Number.isFinite(f.speed) && f.speed >= 0 ? f.speed : null; // iOS : −1 si inconnue
     if (sp == null) { this.noDop++; return this.read(f.t); }
     this.noDop = 0;
     this.doppler(f.t, sp, acc);

@@ -90,7 +90,11 @@ pour l'activer (la localisation est demandée), toucher à nouveau pour l'arrêt
   précise à environ 0,5 km/h. Un filtre (vitesse et accélération) réduit son bruit sans
   retard quand le train accélère ou freine ; une valeur aberrante isolée est écartée.
 - **Précision affichée** (« GPS ±1 km/h ») ; la vitesse n'est affichée que si elle est
-  sûre à 2 km/h près. Sur des trajets simulés avec le bruit d'un GPS de téléphone
+  sûre à 3 km/h près.
+- **À bord d'un train** : la caisse métallique et les vitres dégradent la *position*
+  (souvent annoncée à ±50 à 150 m), pas la vitesse Doppler. Un relevé qui porte une vitesse
+  GPS est donc gardé jusqu'à ±300 m de précision de position (un téléphone sans
+  satellites, position par le Wi-Fi seul, ne donne pas de vitesse du tout). Sur des trajets simulés avec le bruit d'un GPS de téléphone
   (marche, vélo, RER qui accélère jusqu'à 90 km/h, métro aérien qui s'arrête en station,
   train qui freine) : erreur sous 1,2 km/h dans 95 % des cas (`test/speed.test.mjs`).
 - **À l'arrêt : 0 km/h** (le bruit du GPS ne fait pas croire à un déplacement).
@@ -100,6 +104,16 @@ pour l'activer (la localisation est demandée), toucher à nouveau pour l'arrêt
   donne la vitesse GPS qu'en mouvement, avec le signal des satellites). Calculer la
   vitesse à partir des positions a été essayé et écarté : avec un GPS de téléphone, elle
   ne tient pas 2 km/h (jusqu'à 48 km/h d'erreur sur un métro qui s'arrête en station).
+
+### Version du site
+
+Toucher le logo en haut à gauche affiche le nom du site, sa **version** et la **date et
+l'heure de la dernière mise à jour du site**. Le numéro de version est celui de la
+dernière pull request fusionnée sur `main`, la date celle de sa fusion. Le fichier
+`public/version.json` est écrit à chaque déploiement Cloudflare par `scripts/version.mjs`
+(commande `[build]` de `wrangler.toml`, API GitHub puis historique git). Les mises à jour
+quotidiennes des données (GitHub Actions) et le temps réel RATP/SNCF ne changent pas la
+version : leur état reste affiché en haut à droite.
 
 ### Sur l'écran d'accueil du téléphone
 
