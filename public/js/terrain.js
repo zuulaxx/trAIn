@@ -49,7 +49,7 @@ export function addRelief(map) {
     id: 'relief-shade', type: 'hillshade', source: 'relief-shade',
     paint: {
       // discret : la carte reste claire et lisible, les lignes gardent le premier plan
-      'hillshade-exaggeration': ['interpolate', ['linear'], ['zoom'], 6, 0.5, 11, 0.38, 15, 0.22, 17, 0.12],
+      'hillshade-exaggeration': ['interpolate', ['linear'], ['zoom'], 6, 0.6, 11, 0.5, 14, 0.3, 17, 0.14],
       'hillshade-shadow-color': '#7d8796',
       'hillshade-highlight-color': '#ffffff',
       'hillshade-accent-color': '#9aa3b0',
