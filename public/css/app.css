@@ -319,6 +319,9 @@ button.brand:active { transform: scale(.96); }
 @keyframes panel-in { from { opacity: 0; transform: translateX(-18px) scale(.98); } to { opacity: 1; transform: none; } }
 /* le texte s'estompe en haut en défilant, au lieu de passer net sous le bouton Fermer */
 #panel-body.scrolled { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px); mask-image: linear-gradient(to bottom, transparent 0, #000 18px); }
+/* encore du contenu plus bas : léger fondu au bas de la fiche plutôt qu'une ligne coupée net */
+#panel-body.more { -webkit-mask-image: linear-gradient(to top, transparent 0, #000 22px); mask-image: linear-gradient(to top, transparent 0, #000 22px); }
+#panel-body.scrolled.more { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 22px), transparent 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 22px), transparent 100%); }
 #panel-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: thin; scrollbar-color: var(--fill-press) transparent; }
 .grabber { display: none; }
 .panel .close {
@@ -593,7 +596,7 @@ button.brand:active { transform: scale(.96); }
   /* feuille glissante */
   .panel {
     top: auto; left: calc(var(--safe-l) + 6px); right: calc(var(--safe-r) + 6px); bottom: 6px; width: auto;
-    height: var(--sheet-h, 52dvh); max-height: calc(100dvh - var(--top) + 4px);
+    height: var(--sheet-h, var(--half-h, 52dvh)); max-height: calc(100dvh - var(--top) + 4px);
     border-radius: 32px; transition: height .42s var(--ease);
     animation: sheet-in .5s var(--ease);
   }
@@ -611,7 +614,7 @@ button.brand:active { transform: scale(.96); }
   .grabber::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 40px; } /* zone tactile */
   .grabber span { position: absolute; left: calc(50% - 20px); top: 8px; width: 40px; height: 5px; border-radius: 3px; background: var(--fill-press); }
   .panel .close { top: 14px; right: 14px; }
-  .p-head { padding: 4px 18px 12px; }
+  .p-head { padding: 4px 18px 12px; touch-action: none; } /* l'en-tête se tire comme la poignée */
   .p-head h2 { font-size: 1.32rem; }
   .p-body { padding: 2px 12px calc(24px + var(--safe-b)); }
   .glends b { font-size: 1.22rem; }

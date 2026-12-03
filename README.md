@@ -58,6 +58,11 @@ changent pas.
     ferme jamais la fiche et **le suivi du train continue**. Seul le bouton × la ferme.
     Le compteur de vitesse réapparaît alors juste au-dessus de la fiche. Un appui sur la
     poignée l'agrandit d'un cran (titre → mi-hauteur → plein écran).
+  - Trois niveaux d'arrêt seulement : au lâcher, la fiche glisse jusqu'au niveau le plus
+    proche (ou le suivant après un geste rapide), jamais n'importe où. Les niveaux « titre »
+    et « mi-hauteur » s'arrêtent juste sous un bloc entier (titre, carte, arrêt de la
+    liste) : pas de texte coupé en deux. S'il reste du contenu plus bas, un léger fondu
+    l'indique. L'en-tête de la fiche se tire comme la poignée.
   - Le train suivi reste visible au-dessus de la feuille.
   - Téléphone en paysage : la fiche s'ouvre dans un panneau latéral.
 - **Ergonomie et accessibilité** :

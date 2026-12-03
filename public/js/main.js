@@ -29,6 +29,7 @@ const modes = new Set(['metro', 'rer', 'train', 'gl']);
 let highlight = null; // ligne mise en avant
 let selected = null; // { type: 'vehicle'|'station'|'line', id }
 let follow = false;
+let sheetCtl = null; // feuille glissante du panneau (mobile), voir sheet.js
 let lastVehiclePos = null;
 let lastData = 0;
 let lastError = null;
@@ -775,6 +776,7 @@ function openPanel(sel) {
   $('#panel').style.removeProperty('--sheet-h');
   $('#panel-body').scrollTop = 0;
   renderPanel(true);
+  sheetCtl?.setSize('half'); // mi-hauteur calée sous un bloc entier du contenu
   updateVehicles(true);
 }
 
@@ -1348,6 +1350,8 @@ function renderPanel(force = false) {
   renderPanel.last = html;
   body.innerHTML = html;
   body.scrollTop = scroll;
+  sheetCtl?.refresh();
+  panelFades();
   if (focusKey && $('#panel').contains(document.activeElement) === false) {
     const el = body.querySelector(`[data-vehicle="${CSS.escape(focusKey)}"],[data-station="${CSS.escape(focusKey)}"],[data-gltrain="${CSS.escape(focusKey)}"],#${CSS.escape(focusKey)}`);
     if (el && document.activeElement === document.body) el.focus();
@@ -1451,8 +1455,15 @@ document.addEventListener('click', (e) => {
 });
 $('#panel-close').addEventListener('click', closePanel);
 $('#stats').addEventListener('click', () => (selected?.type === 'stats' ? closePanel() : openPanel({ type: 'stats', id: 'all' })));
-initSheet($('#panel'), $('#panel-grab'), { onResize: () => setTimeout(() => updateVehicles(true), 450) });
-$('#panel-body').addEventListener('scroll', (e) => e.currentTarget.classList.toggle('scrolled', e.currentTarget.scrollTop > 4), { passive: true });
+sheetCtl = initSheet($('#panel'), $('#panel-grab'), { onResize: () => setTimeout(() => updateVehicles(true), 450) });
+/** Fondus haut et bas de la fiche selon ce qui reste à faire défiler. */
+function panelFades() {
+  const b = $('#panel-body');
+  b.classList.toggle('scrolled', b.scrollTop > 4);
+  b.classList.toggle('more', b.scrollHeight - b.scrollTop - b.clientHeight > 4 && $('#panel').dataset.size !== 'peek');
+}
+$('#panel-body').addEventListener('scroll', panelFades, { passive: true });
+new ResizeObserver(panelFades).observe($('#panel-body'));
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { if (!$('#search-results').hidden) hideResults(); else if (!$('#panel').hidden) closePanel(); }
 });
