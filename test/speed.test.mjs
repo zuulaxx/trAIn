@@ -105,3 +105,57 @@ test('états : imprécis (ordinateur sans GPS), signal perdu (métro souterrain)
   for (const f of fx) { const x = m3.push(f); if (x.kmh != null && f.t > 5) max = Math.max(max, x.kmh); }
   assert.ok(max <= 8, `pic affiché : ${max} km/h`);
 });
+
+// ---- vitesse affichée même sans Doppler (estimate) ----
+
+test('sans Doppler, positions GPS précises : vitesse d\'après les positions (≈), proche de la vraie', () => {
+  const m = new SpeedMeter();
+  let e;
+  for (const f of track({ v: () => 20, duration: 60, posNoise: 6, acc: 10, doppler: false, seed: 11 })) { m.push(f); e = m.estimate(f.t); }
+  assert.equal(e.src, 'pos');
+  assert.ok(Math.abs(e.kmh - 72) <= 5, `${e.kmh} km/h au lieu de 72`);
+  assert.ok(e.sigma < 9);
+});
+
+test('position Wi-Fi qui tremble (± 539 m) à l\'arrêt : pas de vitesse fantôme', () => {
+  const m = new SpeedMeter();
+  const g = rng(12);
+  let e;
+  for (let t = 0; t <= 60; t += 2) {
+    m.push({ t, lat: 48.81 + (g() * 200) / 111195, lon: 2.33 + (g() * 200) / 73000, acc: 539, speed: null });
+    e = m.estimate(t);
+  }
+  assert.equal(e.src, 'pos');
+  assert.ok(e.kmh <= 15, `${e.kmh} km/h affichés à l'arrêt`);
+});
+
+test('iPhone à l\'arrêt : une seule position, rien de nouveau ensuite → 0 km/h', () => {
+  const m = new SpeedMeter();
+  m.push({ t: 0, lat: 48.85, lon: 2.35, acc: 539, speed: -1 });
+  assert.equal(m.estimate(3).src, 'none');
+  for (const t of [10, 40]) {
+    const e = m.estimate(t);
+    assert.equal(e.src, 'still');
+    assert.equal(e.kmh, 0);
+  }
+});
+
+test('à bord, positions trop imprécises : vitesse du train (temps réel) ; plus rien : dernière vitesse', () => {
+  const m = new SpeedMeter();
+  for (let t = 0; t <= 20; t += 2) m.push({ t, lat: 48.85, lon: 2.35 + t * 1e-4, acc: 900, speed: null });
+  const e = m.estimate(20, 63.4);
+  assert.equal(e.src, 'train');
+  assert.equal(e.kmh, 63);
+  // plus aucune position depuis longtemps, pas à bord : la dernière vitesse, grisée
+  const l = m.estimate(200);
+  assert.equal(l.src, 'last');
+  assert.ok(l.stale);
+});
+
+test('le GPS (Doppler) reste prioritaire quand il est là', () => {
+  const m = new SpeedMeter();
+  let e;
+  for (const f of track({ v: () => 15, duration: 30, seed: 13 })) { m.push(f); e = m.estimate(f.t, 99); }
+  assert.equal(e.src, 'gps');
+  assert.ok(Math.abs(e.kmh - 54) <= 3);
+});

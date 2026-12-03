@@ -101,7 +101,7 @@ pour l'activer (la localisation est demandée), toucher à nouveau pour l'arrêt
   successives. Elle vient du décalage de fréquence des signaux des satellites et est
   précise à environ 0,5 km/h. Un filtre (vitesse et accélération) réduit son bruit sans
   retard quand le train accélère ou freine ; une valeur aberrante isolée est écartée.
-- **Précision affichée** (« GPS ±1 km/h ») ; la vitesse n'est affichée que si elle est
+- **Précision affichée** (« GPS ±1 km/h ») ; la vitesse GPS est utilisée quand elle est
   sûre à 3 km/h près.
 - **À bord d'un train** : la caisse métallique et les vitres dégradent la *position*
   (souvent annoncée à ±50 à 150 m), pas la vitesse Doppler. Un relevé qui porte une vitesse
@@ -110,15 +110,23 @@ pour l'activer (la localisation est demandée), toucher à nouveau pour l'arrêt
   (marche, vélo, RER qui accélère jusqu'à 90 km/h, métro aérien qui s'arrête en station,
   train qui freine) : erreur sous 1,2 km/h dans 95 % des cas (`test/speed.test.mjs`).
 - **À l'arrêt : 0 km/h** (le bruit du GPS ne fait pas croire à un déplacement).
-- **Sans GPS, pas de chiffre faux** : le compteur dit pourquoi. « Pas de signal GPS »
-  (métro souterrain, tunnel, intérieur), « GPS imprécis (±90 m) » avec la précision
-  annoncée par le téléphone, « Position exacte désactivée ? » quand le téléphone ne donne
-  qu'une position approximative à des kilomètres (sur iPhone : Réglages › Confidentialité
-  et sécurité › Service de localisation › Sites web Safari › « Position exacte » ; un
-  message l'explique), « En attente de mouvement » (à l'arrêt ou à l'intérieur : le téléphone ne
-  donne la vitesse GPS qu'en mouvement, avec le signal des satellites). Calculer la
-  vitesse à partir des positions a été essayé et écarté : avec un GPS de téléphone, elle
-  ne tient pas 2 km/h (jusqu'à 48 km/h d'erreur sur un métro qui s'arrête en station).
+- **Toujours une vitesse, même sans vitesse GPS** (GPS pas encore calé, intérieur,
+  position par le Wi-Fi ou les antennes, métro souterrain) : elle est alors marquée « ≈ »
+  et le compteur dit d'où elle vient :
+  - « Positions ±5 km/h » : calculée d'après les positions successives (droite des
+    moindres carrés sur 15 à 60 s, pondérée par la précision de chaque relevé, corrigée du
+    bruit pour qu'une position qui tremble ne fasse pas croire à un déplacement) ; moins
+    précise que le GPS, surtout quand le train freine ou accélère ;
+  - « Aucun déplacement détecté » (≈ 0) : la position ne change pas (l'iPhone n'envoie
+    plus rien tant qu'on ne bouge pas) ;
+  - « Vitesse du train (temps réel) » : à bord d'un train suivi, quand les positions sont
+    trop imprécises ou absentes (souterrain) ;
+  - « Dernière vitesse connue », grisée, quand plus aucune position n'arrive.
+- **« Position exacte » désactivée** (iPhone : position à plusieurs kilomètres, toujours la
+  même) : un message l'explique une fois, au bout de 20 s (Réglages › Confidentialité et
+  sécurité › Service de localisation › Sites web Safari › « Position exacte »). Une
+  position à quelques centaines de mètres n'est pas ce cas : c'est le Wi-Fi ou les antennes
+  (intérieur, GPS pas encore calé), avec le réglage bien activé.
 
 ### Version du site
 
@@ -697,7 +705,7 @@ public/            site (HTML/CSS/JS, sans étape de build)
   js/station-fit.js stations 3D dans les pôles : voies communes, voisines, lignes au-dessus
   js/locate.js     localisation : reconnaissance du train à bord
   js/stats.js      statistiques de circulation (widget, fiches ligne et station)
-  js/speed.js      compteur de vitesse (vitesse Doppler du GPS, filtrée)
+  js/speed.js      compteur de vitesse (Doppler du GPS, sinon positions ou train à bord)
   js/mainline.js   grandes lignes : horaires SNCF → positions, tableaux des départs
   js/mainline-models.js  maquettes 3D des TGV, Intercités, TER (compositions, livrées)
   js/main.js       carte MapLibre et interface

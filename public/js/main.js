@@ -396,6 +396,21 @@ function screenGround(M, ll, alt) {
 }
 
 let lastUpdate = 0;
+// Vitesse du train à bord d'après le temps réel (compteur de vitesse sans GPS) : distance
+// parcourue par le train sur la carte pendant les 10 dernières secondes.
+const trail = [];
+function trainTrail(t, lon, lat) {
+  if (trail.length && t - trail[trail.length - 1].t < 0.5) return;
+  trail.push({ t, lon, lat });
+  while (trail.length && t - trail[0].t > 10) trail.shift();
+}
+function trainKmh() {
+  if (!loc.aboard || trail.length < 2) return null;
+  const a = trail[0], b = trail[trail.length - 1];
+  if (nowSec() - b.t > 5 || b.t - a.t < 2) return null;
+  return (distance([a.lon, a.lat], [b.lon, b.lat]) / (b.t - a.t)) * 3.6;
+}
+
 function updateVehicles(force = false) {
   if (!live || !map.getSource('vehicles')) return;
   const t = performance.now();
@@ -430,7 +445,7 @@ function updateVehicles(force = false) {
     // train à bord duquel on se trouve : placé d'après le GPS du téléphone (live.anchor)
     const isAb = ab?.type === 'vehicle' && ab.id === j.id;
     const s = x.s;
-    if (isAb) { loc.trainPos = [s.lon, s.lat]; abFound = true; loc.lastPos = { lon: s.lon, lat: s.lat, line: j.line }; }
+    if (isAb) { loc.trainPos = [s.lon, s.lat]; abFound = true; loc.lastPos = { lon: s.lon, lat: s.lat, line: j.line }; trainTrail(now, s.lon, s.lat); }
     if (!modes.has(line.mode)) continue;
     const isSel = selected?.type === 'vehicle' && selected.id === j.id;
     if (isSel) selPos = s;
@@ -474,6 +489,7 @@ function updateVehicles(force = false) {
         x = { ...x, s: aboardView(x.s) };
         loc.trainPos = [x.s.lon, x.s.lat];
         abFound = true;
+        trainTrail(now, x.s.lon, x.s.lat);
       }
       const { tr, s } = x;
       const id = 'gl:' + tr.id;
@@ -1555,8 +1571,12 @@ const isAboard = (type, id) => loc.aboard?.type === type && loc.aboard.id === id
 // GPS assez récent et précis pour placer le train à bord duquel on se trouve
 const GPS_ACC_TRAIN = 150; // m : dans une caisse métallique, l'iPhone annonce souvent ±50 à 150 m
 const gpsFresh = () => !!loc.fix && nowSec() - loc.fix.t < 20 && loc.fix.acc <= GPS_ACC_TRAIN;
-// position approximative (réglage « Position exacte » désactivé sur iPhone, Wi-Fi seul…)
-const APPROX_M = 500;
+// position approximative (réglage « Position exacte » désactivé sur iPhone) : l'iPhone
+// annonce alors une précision de plusieurs kilomètres, toujours la même. Entre ~100 m et
+// 1,5 km, c'est une position par le Wi-Fi ou les antennes (intérieur, GPS pas encore calé),
+// avec « Position exacte » bien activée : il ne faut pas renvoyer vers les réglages.
+const APPROX_M = 1500;
+const APPROX_WAIT_S = 20; // le premier relevé est souvent grossier : diagnostic après 20 s
 
 function setLocState(st) {
   loc.state = st;
@@ -2003,13 +2023,15 @@ async function start() {
 // Vitesse réelle de déplacement d'après le GPS du téléphone (vitesse Doppler, voir
 // speed.js) : à pied, à vélo, en train, en métro aérien. Sans GPS (métro souterrain,
 // ordinateur), le compteur le dit au lieu d'afficher une vitesse fausse.
-const spd = { meter: new SpeedMeter(), watch: null, timer: null, denied: false };
+const spd = { meter: new SpeedMeter(), watch: null, timer: null, denied: false, t0: 0, bestAcc: Infinity };
 const SPEED_PREF = 'trAIn.speed';
 
 function speedStart() {
   if (!('geolocation' in navigator)) { renderSpeed('Pas de GPS sur cet appareil'); return; }
   spd.meter.reset();
   spd.denied = false;
+  spd.t0 = Date.now() / 1000;
+  spd.bestAcc = Infinity;
   compassStart();
   spd.watch = navigator.geolocation.watchPosition(onSpeedFix, onSpeedError, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
   clearInterval(spd.timer);
@@ -2032,7 +2054,8 @@ function onSpeedFix(p) {
   const c = p.coords;
   // heure de réception : l'horodatage du relevé peut venir d'une autre horloge (heure GPS
   // sur certains Android) ou d'une position mise en cache
-  spd.meter.push({ t: Date.now() / 1000, acc: c.accuracy, speed: c.speed });
+  spd.meter.push({ t: Date.now() / 1000, acc: c.accuracy, speed: c.speed, lon: c.longitude, lat: c.latitude });
+  if (c.accuracy > 0) spd.bestAcc = Math.min(spd.bestAcc, c.accuracy);
   renderSpeed();
   // point de position aussi avec le seul compteur de vitesse (sans « Me localiser »)
   if (loc.watch == null) {
@@ -2055,34 +2078,35 @@ function renderSpeed(note) {
   if (note) { state = 'none'; txt = note; }
   else if (spd.watch == null) { state = 'off'; txt = spd.denied ? 'Localisation refusée' : 'Toucher pour activer'; }
   else {
-    const r = spd.meter.read(Date.now() / 1000);
-    const pm = r.sigma != null ? `GPS ±${Math.max(1, Math.ceil(r.sigma))} km/h` : 'GPS';
-    switch (r.status) {
-      case 'ok': state = 'ok'; val = String(r.kmh); txt = pm; break;
-      case 'stale': state = 'stale'; val = String(r.kmh); txt = 'Signal GPS faible…'; break;
-      // position approximative (à des kilomètres) : sur iPhone, réglage « Position exacte »
-      // désactivé pour Safari ; le téléphone ne donne alors ni position précise ni vitesse
-      case 'imprecise':
-        state = 'none';
-        txt = r.acc > APPROX_M ? 'Position exacte désactivée ?' : r.acc ? `GPS imprécis (±${Math.round(r.acc)} m)` : 'GPS trop imprécis';
-        if (r.acc > APPROX_M && !spd.approxTold) {
-          spd.approxTold = true;
-          toast(`Votre téléphone ne donne qu'une position approximative (± ${fmtDist(Math.round(r.acc))}) : ni vitesse ni position précise possibles. Sur iPhone : Réglages › Confidentialité et sécurité › Service de localisation › Sites web Safari › activer « Position exacte » (et « Lorsque l'app est active »).`, true, 14000);
-        }
-        break;
-      // le GPS ne donne la vitesse qu'en mouvement, avec le signal des satellites (iPhone :
-      // vitesse « invalide » à l'arrêt ou à l'intérieur, position par le Wi-Fi)
-      case 'nodoppler': state = 'wait'; txt = 'En attente de mouvement'; break;
-      case 'lost': state = 'none'; txt = 'Pas de signal GPS'; break;
-      default: state = 'wait'; txt = 'Recherche du GPS…';
+    // toujours une vitesse dès qu'il y a une position : GPS (Doppler), sinon d'après les
+    // positions successives ou le train à bord, marquée « ≈ » avec sa marge
+    const now = Date.now() / 1000;
+    const e = spd.meter.estimate(now, trainKmh());
+    const r = e.r;
+    const pm = (sig) => (sig != null ? ` ±${Math.max(1, Math.ceil(sig))} km/h` : '');
+    if (e.kmh != null) val = (e.src === 'gps' ? '' : '≈') + e.kmh;
+    switch (e.src) {
+      case 'gps': state = e.stale ? 'stale' : 'ok'; txt = e.stale ? 'Signal GPS faible…' : 'GPS' + pm(e.sigma); break;
+      case 'pos': state = 'ok'; txt = e.sigma > 30 ? 'Position approximative' : 'Positions' + pm(e.sigma); break;
+      case 'still': state = 'ok'; txt = 'Aucun déplacement détecté'; break;
+      case 'train': state = 'ok'; txt = 'Vitesse du train (temps réel)'; break;
+      case 'last': state = 'stale'; txt = 'Dernière vitesse connue'; break;
+      default: state = 'wait'; txt = r.status === 'wait' ? 'Recherche du GPS…' : 'Calcul en cours…';
     }
+    // « Position exacte » désactivée (iPhone) : une position à plusieurs km, toujours la
+    // même ; dit une fois, après 20 s, sans empêcher l'affichage
+    if (r.acc > APPROX_M && spd.bestAcc > APPROX_M && now - spd.t0 >= APPROX_WAIT_S && !spd.approxTold) {
+      spd.approxTold = true;
+      toast(`Votre téléphone ne donne qu'une position approximative (± ${fmtDist(Math.round(r.acc))}) : vitesse très imprécise. Sur iPhone : Réglages › Confidentialité et sécurité › Service de localisation › Sites web Safari › activer « Position exacte » (et « Lorsque l'app est active »).`, true, 14000);
+    }
+    spd.src = e.src;
   }
   b.dataset.state = state;
   b.setAttribute('aria-pressed', String(spd.watch != null));
   b.querySelector('.sp-val').textContent = val;
   b.querySelector('.sp-note').textContent = txt;
-  const why = { imprecise: ' (position approximative : réglage « Position exacte » désactivé, ordinateur, intérieur)', lost: ' (métro souterrain, tunnel, intérieur)', nodoppler: ' : le GPS ne mesure la vitesse qu\'en mouvement, dehors (à l\'arrêt ou à l\'intérieur, le téléphone n\'en donne pas)' };
-  b.title = spd.watch == null ? 'Compteur de vitesse (GPS) : toucher pour l\'activer' : `Vitesse de déplacement d'après le GPS${state === 'ok' ? '' : ' · ' + txt + (why[spd.meter.read(Date.now() / 1000).status] || '')} · toucher pour arrêter`;
+  const how = { gps: 'mesurée par le GPS', pos: 'calculée d\'après vos positions successives (GPS pas encore calé ou position par le Wi-Fi : approximative)', still: 'nulle : votre position ne change pas (le téléphone n\'envoie rien tant qu\'on ne bouge pas)', train: 'celle du train à bord, d\'après le temps réel (pas de position assez précise)', last: 'dernière vitesse connue (plus de position : souterrain ?)' };
+  b.title = spd.watch == null ? 'Compteur de vitesse (GPS) : toucher pour l\'activer' : `Vitesse de déplacement ${how[spd.src] || ': ' + txt} · toucher pour arrêter`;
   b.setAttribute('aria-label', state === 'ok' || state === 'stale' ? `Vitesse : ${val} kilomètres par heure, ${txt}` : `Compteur de vitesse : ${txt}`);
 }
 
