@@ -31,16 +31,45 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: 22
-      - if: steps.when.outputs.run == 'true'
-        run: npm run build:data
-      - if: steps.when.outputs.run == 'true'
-        run: npm run build:france
+      # Réseau IDFM : en cas d'échec du téléchargement ou du calcul, le réseau de la veille
+      # est gardé, et le reste (grandes lignes, horaires) est quand même mis à jour.
+      - name: Réseau IDFM (GTFS, tracés OSM)
+        if: steps.when.outputs.run == 'true'
+        run: |
+          cp public/data/network.json "$RUNNER_TEMP/prev-network.json"
+          cp public/data/voies.json "$RUNNER_TEMP/prev-voies.json" 2>/dev/null || true
+          if ! npm run build:data; then
+            echo "::warning title=Réseau IDFM::Construction impossible aujourd'hui : réseau de la veille gardé"
+            cp "$RUNNER_TEMP/prev-network.json" public/data/network.json
+            cp "$RUNNER_TEMP/prev-voies.json" public/data/voies.json 2>/dev/null || true
+            echo "NET_KEPT=1" >> "$GITHUB_ENV"
+          fi
+      - name: Grandes lignes SNCF
+        if: steps.when.outputs.run == 'true'
+        run: |
+          if ! npm run build:france; then
+            echo "::warning title=Grandes lignes::Construction impossible aujourd'hui : données de la veille gardées"
+            git checkout -- public/data/france.json data/sncf-horaires.json
+          fi
       - if: steps.when.outputs.run == 'true'
         run: npm test
-      # contrôle des voies : une voie coupée, une gare non raccordée ou un train hors de
-      # ses rails arrête la mise à jour (le site garde les données de la veille)
-      - if: steps.when.outputs.run == 'true'
-        run: node --max-old-space-size=4000 scripts/audit-3d.mjs --strict
+      # Contrôle des voies. Un défaut bloquant (voie coupée, gare non raccordée, train hors
+      # de ses rails) ne bloque pas toute la mise à jour : seul l'endroit fautif reprend la
+      # version de la veille (scripts/repair-network.mjs), le reste garde les données du
+      # jour. Si le contrôle échoue encore, tout le réseau de la veille est gardé.
+      - name: Contrôle des voies (réparation locale si besoin)
+        if: steps.when.outputs.run == 'true' && env.NET_KEPT != '1'
+        run: |
+          audit() { node --max-old-space-size=4000 scripts/audit-3d.mjs --strict "$@"; }
+          if audit --json "$RUNNER_TEMP/defauts.json"; then exit 0; fi
+          node scripts/repair-network.mjs "$RUNNER_TEMP/prev-network.json" "$RUNNER_TEMP/defauts.json" | tee "$RUNNER_TEMP/reparation.txt"
+          if audit; then
+            echo "::warning title=Mise à jour partielle::Défaut(s) dans les données du jour : version de la veille gardée à ces seuls endroits, tout le reste est à jour. $(tail -n +2 "$RUNNER_TEMP/reparation.txt" | tr '\n' ';')"
+          else
+            echo "::warning title=Réseau de la veille::Défaut(s) non réparables localement : réseau de la veille gardé (grandes lignes et horaires mis à jour)"
+            cp "$RUNNER_TEMP/prev-network.json" public/data/network.json
+            cp "$RUNNER_TEMP/prev-voies.json" public/data/voies.json 2>/dev/null || true
+          fi
       - name: Commit si le réseau a changé
         if: steps.when.outputs.run == 'true'
         run: |

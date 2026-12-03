@@ -642,6 +642,17 @@ jour à 5h18 (heure de Paris) et les commite s'ils ont changé (nouvelles gares,
 horaires, trains ajoutés ou supprimés…). Le temps réel (retards, voies, suppressions) ne
 dépend pas de cette mise à jour : il est récupéré toutes les ≈ 95 s.
 
+Une erreur n'arrête pas toute la mise à jour :
+
+- **défaut dans les voies du jour** (voie coupée, gare non raccordée, train hors de ses
+  rails, trouvé par `scripts/audit-3d.mjs --strict`) : seul l'endroit fautif reprend la
+  version de la veille (`scripts/repair-network.mjs` : altitude de la veille sur 400 m
+  autour d'une marche, tronçons de la veille pour une gare ou un trajet), tout le reste
+  garde les données du jour. Le run affiche un avertissement « Mise à jour partielle ».
+  Si le contrôle échoue encore, tout le réseau IDFM de la veille est gardé ;
+- **téléchargement ou calcul impossible** (réseau IDFM ou grandes lignes) : la partie
+  concernée garde ses données de la veille, l'autre est mise à jour.
+
 ## Structure
 
 ```
