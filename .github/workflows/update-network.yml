@@ -26,9 +26,9 @@ jobs:
             *) echo "Pas 5h18 à Paris (décalage $off) : rien à faire" ;;
           esac
       - if: steps.when.outputs.run == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
       - if: steps.when.outputs.run == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 22
       - if: steps.when.outputs.run == 'true'
