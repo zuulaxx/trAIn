@@ -1,0 +1,19 @@
+name: Test du déclenchement planifié (temporaire)
+
+# Diagnostic : GitHub n'a jamais lancé tout seul la mise à jour du réseau. Ce workflow
+# minimal (quelques secondes, rien n'est modifié) est programmé toutes les 10 minutes :
+# s'il ne se déclenche pas non plus, le blocage vient du dépôt ou du compte, pas du
+# fichier de la mise à jour. À supprimer une fois le diagnostic fait.
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Déclenché par ${{ github.event_name }} (${{ github.event.schedule }}) à $(date -u +%H:%M) UTC"
