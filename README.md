@@ -54,7 +54,9 @@ changent pas.
   visible.
 - **Mobile** : la fiche s'ouvre dans une feuille glissante, comme sur iPhone.
   - Tirez la poignée vers le haut pour l'afficher en plein écran, vers le bas pour la
-    fermer. Un appui sur la poignée alterne entre mi-hauteur et plein écran.
+    réduire à son titre (nom du train et trajet) et mieux voir la carte : glisser ne
+    ferme jamais la fiche et **le suivi du train continue**. Seul le bouton × la ferme.
+    Un appui sur la poignée l'agrandit d'un cran (titre → mi-hauteur → plein écran).
   - Le train suivi reste visible au-dessus de la feuille.
   - Téléphone en paysage : la fiche s'ouvre dans un panneau latéral.
 - **Ergonomie et accessibilité** :

@@ -1451,7 +1451,7 @@ document.addEventListener('click', (e) => {
 });
 $('#panel-close').addEventListener('click', closePanel);
 $('#stats').addEventListener('click', () => (selected?.type === 'stats' ? closePanel() : openPanel({ type: 'stats', id: 'all' })));
-initSheet($('#panel'), $('#panel-grab'), { onClose: closePanel });
+initSheet($('#panel'), $('#panel-grab'), { onResize: () => setTimeout(() => updateVehicles(true), 450) });
 $('#panel-body').addEventListener('scroll', (e) => e.currentTarget.classList.toggle('scrolled', e.currentTarget.scrollTop > 4), { passive: true });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { if (!$('#search-results').hidden) hideResults(); else if (!$('#panel').hidden) closePanel(); }

@@ -598,6 +598,11 @@ button.brand:active { transform: scale(.96); }
     animation: sheet-in .5s var(--ease);
   }
   .panel[data-size="full"] { --sheet-h: calc(100dvh - var(--top) + 4px); }
+  /* réduit à son titre : on voit la carte, le suivi du train continue */
+  .panel[data-size="peek"] { --sheet-h: var(--peek-h, 96px); }
+  .panel[data-size="peek"] #panel-body { overflow: hidden; }
+  .panel[data-size="peek"]:not(.dragging) .p-head h2 + * ~ *,
+  .panel[data-size="peek"]:not(.dragging) .p-body { visibility: hidden; }
   .panel.dragging { transition: none; }
   @keyframes sheet-in { from { transform: translateY(100%); } to { transform: none; } }
   .grabber {
