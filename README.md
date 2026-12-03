@@ -197,6 +197,7 @@ hors ligne (les données sont du temps réel), chaque ouverture charge la derni�
 | Grandes lignes : **motifs des retards**, informations voyageurs | **Situations SNCF**, flux *SIRI Lite Situation Exchange* (open data, sans clé) |
 | Grandes lignes : tracé des voies dans toute la France | **SNCF Réseau** : formes des lignes du Réseau Ferré National, lignes à grande vitesse, liste des gares → `public/data/france.json` |
 | Fond de carte et bâtiments 3D | OpenFreeMap / OpenStreetMap |
+| Relief (altitude du sol) | **Mapterhorn** (IGN RGE ALTI en France, Copernicus GLO-30 ailleurs) |
 
 ### Position des trains : précisions importantes
 
@@ -314,6 +315,34 @@ position :
 
 La position n'est utilisée que dans votre navigateur : elle n'est ni envoyée au serveur
 ni enregistrée.
+
+### Relief : collines, vallées, montagnes
+
+La carte n'est plus plate : le **relief réel** est dessiné dans toute la France (buttes de
+Montmartre et de Belleville, Mont Valérien, vallée de la Seine, vallées et collines de
+Bourgogne, Jura, Alpes, Massif central…).
+
+- **Données** : Mapterhorn (tuiles d'altitude ouvertes, sans clé), qui reprend en France le
+  RGE ALTI de l'IGN. C'est le **sol nu** : une rue haussmannienne est à son altitude réelle,
+  pas au sommet des toits.
+- **En 3D** (carte inclinée), le sol monte et descend ; en vue d'ensemble il est un peu
+  exagéré (×1,5) pour que les vallées se lisent, puis **relief réel (×1) de près**, dès que
+  les immeubles 3D apparaissent (zoom 13,5).
+- **Ombrage** très discret sous les rues et les bâtiments : les pentes se lisent aussi en vue
+  de dessus, sans charger la carte.
+- **Tout est posé sur le sol** :
+  - les rues, les tracés au sol, les gares et les noms suivent le relief ;
+  - les immeubles 3D sont posés à l'altitude du centre de leur emprise, murs prolongés
+    sous terre côté pente : ils ne flottent pas et ne s'enfoncent pas ;
+  - les voies en relief, les rames (métro, RER, Transilien, grandes lignes) et les stations
+    3D prennent l'altitude du sol telle que la carte la dessine ;
+  - un **tunnel** passe sous la colline, à sa profondeur sous le sol ;
+  - un **viaduc** ou un pont reste **à niveau** d'une culée à l'autre au-dessus d'une vallée
+    ou d'une rivière, ses piliers descendant jusqu'au fond (Bir-Hakeim au-dessus de la
+    Seine), au lieu de plonger dans le creux.
+- Grandes lignes hors d'Île-de-France : leurs tracés n'ont pas d'altitude propre (pas de
+  données de tunnel) ; voie et train suivent le sol, y compris au-dessus d'un tunnel de
+  montagne.
 
 ### Voies en relief : souterrain et viaduc
 
@@ -663,6 +692,7 @@ public/            site (HTML/CSS/JS, sans étape de build)
   js/live.js       moteur temps réel : horaires → positions, prochains passages
   js/models.js     maquettes 3D des rames (posées à la hauteur de la voie)
   js/depth.js      voies en relief : souterrain et viaduc
+  js/terrain.js    relief de la carte (collines, vallées) et altitude du sol pour la 3D
   js/stations3d.js stations 3D (quais, voûte, plaques)
   js/station-fit.js stations 3D dans les pôles : voies communes, voisines, lignes au-dessus
   js/locate.js     localisation : reconnaissance du train à bord
@@ -689,4 +719,5 @@ test/              tests (npm test)
 
 Code sous licence MIT. Données © Île-de-France Mobilités (Licence Mobilités / ODbL),
 © SNCF Voyageurs et SNCF Réseau (open data, Licence Ouverte / ODbL), tracés recalés sur
-les voies © contributeurs OpenStreetMap (ODbL), fond de carte © OpenStreetMap, OpenFreeMap, OpenMapTiles.
+les voies © contributeurs OpenStreetMap (ODbL), fond de carte © OpenStreetMap, OpenFreeMap, OpenMapTiles,
+relief © Mapterhorn (IGN RGE ALTI, Copernicus GLO-30).

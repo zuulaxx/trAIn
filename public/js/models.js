@@ -399,15 +399,21 @@ export class TrainLayer {
   /**
    * @param {object} [opts]
    * @param {(lineId: string, lon: number, lat: number) => number} [opts.elevAt]  altitude de la voie (m)
+   * @param {(lineId: string, lon: number, lat: number) => {z: number, base: number}} [opts.trackAt]  altitude de la voie et base (relief, m), cf. Network.trackPoint
+   * @param {() => number} [opts.groundRef]  altitude du sol au centre de la carte (relief dessiné, m)
+   * @param {() => number} [opts.exag]  exagération du relief de la carte (multiplie la base)
    * @param {import('./network.js').Network} [opts.net]  réseau (voies en relief)
    */
-  constructor({ elevAt = null, net = null } = {}) {
+  constructor({ elevAt = null, net = null, trackAt = null, groundRef = null } = {}) {
     this.id = 'trains-3d';
     this.type = 'custom';
     this.renderingMode = '3d';
     this.origin = null;
     this.visible = false;
     this.elevAt = elevAt;
+    this.trackAt = trackAt;
+    this.groundRef = groundRef;
+    this.exag = null;
     this.net = net;
     this.depth = null;
   }
@@ -456,8 +462,9 @@ export class TrainLayer {
     this.scale = o.meterInMercatorCoordinateUnits();
     const { w: uw, l: ul } = exaggeration(zoom);
     const vz = verticalScale(zoom), uh = heightScale(zoom);
-    this.depth?.update(o, this.scale, zoom, vz);
-    this.depth?.stations.update(this.map, zoom, uw, vz, ul, uh);
+    const E = this.exag ? this.exag() : 1;
+    this.depth?.update(o, this.scale, zoom, vz, E);
+    this.depth?.stations.update(this.map, zoom, uw, vz, ul, uh, E);
     const counts = {};
     const mat = new THREE.Matrix4(), q = new THREE.Quaternion(), qx = new THREE.Quaternion(), p = new THREE.Vector3(), sc = new THREE.Vector3(), color = new THREE.Color();
     const zAxis = new THREE.Vector3(0, 0, 1), xAxis = new THREE.Vector3(1, 0, 0);
@@ -493,9 +500,13 @@ export class TrainLayer {
         const fd = head - k * (carLen + gap), bd = fd - carLen;
         const Fg = along(fd), Bg = along(bd);
         const F = toLocal(...Fg), B = toLocal(...Bg);
-        // altitude de la voie sous chaque bout de voiture (souterrain, viaduc, rampes)
-        const zF = this.elevAt ? shownZ(this.elevAt(line.id, Fg[0], Fg[1]), vz) : 0;
-        const zB = this.elevAt ? shownZ(this.elevAt(line.id, Bg[0], Bg[1]), vz) : 0;
+        // altitude de la voie sous chaque bout de voiture (souterrain, viaduc, rampes),
+        // posée sur le relief de la carte (collines, vallées)
+        const zAt = (g) => {
+          if (this.trackAt) { const t = this.trackAt(line.id, g[0], g[1]); return shownZ(t.z, vz) + t.base * E; }
+          return this.elevAt ? shownZ(this.elevAt(line.id, g[0], g[1]), vz) : 0;
+        };
+        const zF = zAt(Fg), zB = zAt(Bg);
         // chaque sens sur sa voie (voies dessinées en parallèle, cf. tracks.js)
         { const dx = F[0] - B[0], dy = F[1] - B[1], n = Math.hypot(dx, dy) || 1, off = sideOff;
           const rx = (dy / n) * off, ry = (-dx / n) * off;
@@ -546,7 +557,9 @@ export class TrainLayer {
       P2.elements[14] = (-2 * f * n) / (f - n);
       m = P2.multiply(P.clone().invert()).multiply(m);
     }
-    const l = new THREE.Matrix4().makeTranslation(this.origin.x, this.origin.y, this.origin.z)
+    // relief : la carte place le sol du centre de l'écran à l'altitude 0
+    const ref = this.groundRef ? this.groundRef() : 0;
+    const l = new THREE.Matrix4().makeTranslation(this.origin.x, this.origin.y, this.origin.z - ref * this.scale)
       .scale(new THREE.Vector3(this.scale, -this.scale, this.scale));
     this.camera.projectionMatrix = m.multiply(l);
     this.renderer.resetState();

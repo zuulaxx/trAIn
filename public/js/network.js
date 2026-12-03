@@ -8,6 +8,24 @@ const rad = (d) => (d * Math.PI) / 180;
 const M_DEG = (R * Math.PI) / 180; // mètres par degré de latitude
 const Z_CELL = 0.002; // maille de l'index des altitudes (≈ 150-220 m)
 
+/**
+ * Portions hors sol (|z| > 0,3 m) d'un tracé : indices des sommets, avec un sommet au sol
+ * de part et d'autre (raccord avec le tracé posé sur la carte).
+ */
+export function deepRuns(pts, z) {
+  const out = [];
+  let cur = null;
+  for (let i = 0; i < pts.length; i++) {
+    const deep = Math.abs(z[i]) > 0.3;
+    if (deep) {
+      if (!cur) { cur = []; if (i > 0) cur.push(i - 1); }
+      cur.push(i);
+    } else if (cur) { cur.push(i); out.push(cur); cur = null; }
+  }
+  if (cur) out.push(cur);
+  return out.filter((r) => r.length >= 2);
+}
+
 export function distance(a, b) {
   const dLat = rad(b[1] - a[1]);
   const x = rad(b[0] - a[0]) * Math.cos(rad((a[1] + b[1]) / 2));
@@ -202,11 +220,17 @@ export class Network {
    * le plus proche (≤ 30 m). Les rames y sont posées, en souterrain comme sur viaduc.
    */
   elevAt(line, lon, lat) {
+    return this.nearestSeg(line, lon, lat)?.z ?? 0;
+  }
+
+  /** Segment de voie le plus proche (≤ 30 m) d'un point, avec l'altitude interpolée. */
+  nearestSeg(line, lon, lat) {
     this._zIdx ||= new Map();
     let g = this._zIdx.get(line);
     if (!g) {
       g = new Map();
-      for (const { pts, z } of this.lineGeometries3(line)) {
+      for (const geo of this.lineGeometries3(line)) {
+        const { pts, z } = geo;
         for (let i = 0; i < pts.length - 1; i++) {
           const a = pts[i], b = pts[i + 1], za = z ? z[i] : 0, zb = z ? z[i + 1] : 0;
           const x0 = Math.floor(Math.min(a[0], b[0]) / Z_CELL), x1 = Math.floor(Math.max(a[0], b[0]) / Z_CELL);
@@ -214,24 +238,77 @@ export class Network {
           for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
             const k = x * 100000 + y;
             if (!g.has(k)) g.set(k, []);
-            g.get(k).push([a, b, za, zb]);
+            g.get(k).push([a, b, za, zb, geo, i]);
           }
         }
       }
       this._zIdx.set(line, g);
     }
     const cx = Math.floor(lon / Z_CELL), cy = Math.floor(lat / Z_CELL), kx = Math.cos(rad(lat));
-    let best = 30 * 30, z = 0;
+    let best = 30 * 30, out = null;
     for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) {
-      for (const [a, b, za, zb] of g.get(x * 100000 + y) || []) {
+      for (const seg of g.get(x * 100000 + y) || []) {
+        const [a, b, za, zb] = seg;
         const ax = (a[0] - lon) * kx * M_DEG, ay = (a[1] - lat) * M_DEG, bx = (b[0] - lon) * kx * M_DEG, by = (b[1] - lat) * M_DEG;
         const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
         const t = L ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L)) : 0;
         const px = ax + dx * t, py = ay + dy * t, d = px * px + py * py;
-        if (d < best) { best = d; z = za + (zb - za) * t; }
+        if (d < best) { best = d; out = { z: za + (zb - za) * t, za, zb, t, geo: seg[4], i: seg[5] }; }
       }
     }
-    return z;
+    return out;
+  }
+
+  /**
+   * Relief de la carte : `ground(lon, lat)` donne l'altitude réelle du sol (m, sans
+   * l'exagération de la carte, appliquée au dessin) telle que la carte la dessine ; `groundVer` change quand le relief chargé
+   * change (nouvelles tuiles, autre niveau de zoom). Sans relief : tout est à 0.
+   */
+  setGround(fn) { this.ground = fn; this.groundVer = (this.groundVer || 0) + 1; }
+  groundChanged() { this.groundVer = (this.groundVer || 0) + 1; }
+
+  /**
+   * Sol sous chaque sommet d'un tracé (G) et base de la voie (B) : la voie est à B + z.
+   * B = G, sauf sur un viaduc ou un pont (z > 0) : le tablier ne suit pas le creux d'une
+   * vallée ou d'une rivière, il va d'une culée à l'autre (droite entre les sols des deux
+   * bouts de la portion hors sol), et reste au-dessus du sol là où celui-ci monte.
+   * @returns {{ G: number[], B: number[] } | null}  null sans relief
+   */
+  groundOf(pts, z) {
+    if (!this.ground) return null;
+    this._gnd ||= new WeakMap();
+    let c = this._gnd.get(pts);
+    if (c && c.ver === this.groundVer) return c;
+    const G = pts.map((p) => this.ground(p[0], p[1]));
+    const B = G.slice();
+    if (z) {
+      for (const run of deepRuns(pts, z)) {
+        if (!run.some((i) => z[i] > 0.3)) continue;
+        const s = run[0], e = run[run.length - 1];
+        const cum = [0];
+        for (let k = 1; k < run.length; k++) cum.push(cum[k - 1] + distance(pts[run[k - 1]], pts[run[k]]));
+        const len = cum[cum.length - 1] || 1;
+        run.forEach((i, k) => { if (z[i] > 0.3) B[i] = Math.max(G[i], G[s] + ((G[e] - G[s]) * cum[k]) / len); });
+      }
+    }
+    c = { ver: this.groundVer, G, B };
+    this._gnd.set(pts, c);
+    return c;
+  }
+
+  /**
+   * Point de la voie d'une ligne : altitude z par rapport au sol, base de la voie (m, la
+   * voie est à base + z) et sol local. Sur une portion hors sol, la base suit la voie
+   * dessinée en relief (droite entre deux sommets, cf. groundOf) ; au sol, c'est le relief
+   * de la carte à cet endroit, comme le tracé MapLibre posé dessus.
+   */
+  trackPoint(line, lon, lat) {
+    const g = this.ground ? this.ground(lon, lat) : 0;
+    const n = this.nearestSeg(line, lon, lat);
+    if (!n) return { z: 0, base: g, ground: g };
+    if (!this.ground || (Math.abs(n.za) <= 0.3 && Math.abs(n.zb) <= 0.3)) return { z: n.z, base: g, ground: g };
+    const c = this.groundOf(n.geo.pts, n.geo.z);
+    return { z: n.z, base: c.B[n.i] + (c.B[n.i + 1] - c.B[n.i]) * n.t, ground: g };
   }
 
   lineGeometriesFromPatterns(line) {

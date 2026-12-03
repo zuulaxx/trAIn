@@ -9,6 +9,7 @@ import { initSheet } from './sheet.js';
 import { BoardDetector, project, dist as gdist } from './locate.js';
 import { summarize, headway, headwayTxt, topDests, GL_GROUPS, LATE_IDF, LATE_GL } from './stats.js';
 import { SpeedMeter } from './speed.js';
+import { addRelief, groundAt, groundRef, exaggeration as reliefExag, onReliefChange } from './terrain.js';
 
 /* global maplibregl */
 
@@ -17,7 +18,7 @@ const MODE_RANK = { train: 0, rer: 1, metro: 2 };
 const STYLE = 'https://tiles.openfreemap.org/styles/positron';
 const MODEL_Z = 14.5; // à partir de ce zoom, les trains sont des rames 3D
 const trainLayer = new TrainLayer();
-const glLayer = new MainlineLayer();
+const glLayer = new MainlineLayer({ groundAt: (lon, lat) => groundAt(map, lon, lat) * reliefExag(map), groundRef: () => groundRef(map) });
 
 // ------------------------------------------------------------------ état
 let net, live;
@@ -284,7 +285,9 @@ function addNetworkLayers() {
   map.addSource('veh-hit', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   map.addLayer({ id: 'veh-hit', type: 'fill', source: 'veh-hit', minzoom: MODEL_Z, paint: { 'fill-color': '#000', 'fill-opacity': 0 } });
   trainLayer.net = net;
-  trainLayer.elevAt = (line, lon, lat) => net.elevAt(line, lon, lat);
+  trainLayer.trackAt = (line, lon, lat) => net.trackPoint(line, lon, lat); // altitude de la voie, sur le relief
+  trainLayer.groundRef = () => groundRef(map);
+  trainLayer.exag = () => reliefExag(map);
   map.addLayer(trainLayer);
   trainLayer.depth?.filter(modes, highlight);
   map.addLayer(glLayer);
@@ -378,7 +381,8 @@ function certainRadius(s, kind) {
 }
 
 /**
- * Point au sol que l'on voit au même endroit de l'écran qu'un point en altitude : une
+ * Point au sol que l'on voit au même endroit de l'écran qu'un point en altitude (m, par
+ * rapport au sol du centre de la carte, cf. terrain.js groundRef) : une
  * rame souterraine est dessinée plus bas quand la carte est inclinée, son étiquette et
  * sa zone de clic (couches MapLibre, au sol) sont placées là où on la voit.
  */
@@ -434,8 +438,10 @@ function updateVehicles(force = false) {
     const props = { id: j.id, line: j.line, mode: line.mode };
     const inView = models && s.lon > bounds[0] && s.lon < bounds[2] && s.lat > bounds[1] && s.lat < bounds[3];
     // rame en souterrain ou sur viaduc (vue 3D) : étiquette et clic là où elle est dessinée
-    const alt = inView ? shownZ(net.elevAt(j.line, s.lon, s.lat), vz) : 0;
-    const lift = Math.abs(alt) > 0.5 ? (ll) => screenGround(M, ll, alt) : null;
+    // (au sol, les couches MapLibre sont déjà posées sur le relief)
+    const tp = inView ? net.trackPoint(j.line, s.lon, s.lat) : null;
+    const alt = tp ? shownZ(tp.z, vz) : 0;
+    const lift = Math.abs(alt) > 0.5 ? ((h) => (ll) => screenGround(M, ll, h))(alt + tp.base * reliefExag(map) - groundRef(map)) : null;
     s.view = lift ? lift([s.lon, s.lat]) : [s.lon, s.lat];
     if (isAb) loc.trainPos = s.view;
     features.push({
@@ -1974,10 +1980,14 @@ async function start() {
     fetch('data/voies.json').then((r) => (r.ok ? r.json() : null)).catch(() => null),
   ]);
   net = new Network(await readJson(res));
+  net.setGround((lon, lat) => groundAt(map, lon, lat)); // relief de la carte (terrain.js)
   if (geo) gl = new Mainline(geo, voies);
   live = new LiveState(net);
   renderLegend();
   const ready = () => {
+    addRelief(map);
+    // relief chargé ou affiné : voies en relief, stations et rames reposées sur le sol
+    onReliefChange(map, () => { net.groundChanged(); trainLayer.depth?.refreshGround(); updateVehicles(true); });
     addBuildings();
     addNetworkLayers();
     poll();
