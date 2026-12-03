@@ -84,8 +84,10 @@ train), votre position s'affiche comme dans Google Maps ou Plans :
 - **cône de direction** : vers où vous allez quand vous vous déplacez (cap du GPS), vers où
   vous tenez le téléphone à l'arrêt (boussole ; sur iPhone, l'accès à l'orientation est
   demandé au premier appui). Plus large si la boussole est imprécise ;
-- **point gris** sur le train quand vous êtes à bord et que le GPS ne capte plus
-  (souterrain) : position estimée d'après le temps réel.
+- **à bord d'un train, le point reste votre vraie position GPS** : il n'est jamais
+  déplacé sur le train (c'est le train qui est recalé d'après votre GPS, jusqu'à ±150 m
+  de précision). Seulement sans aucun relevé depuis une minute (souterrain), un **point
+  gris** montre la position estimée du train d'après le temps réel.
 
 ### Compteur de vitesse
 
@@ -107,8 +109,11 @@ pour l'activer (la localisation est demandée), toucher à nouveau pour l'arrêt
   train qui freine) : erreur sous 1,2 km/h dans 95 % des cas (`test/speed.test.mjs`).
 - **À l'arrêt : 0 km/h** (le bruit du GPS ne fait pas croire à un déplacement).
 - **Sans GPS, pas de chiffre faux** : le compteur dit pourquoi. « Pas de signal GPS »
-  (métro souterrain, tunnel, intérieur), « GPS trop imprécis » (ordinateur : position par
-  le Wi-Fi), « En attente de mouvement » (à l'arrêt ou à l'intérieur : le téléphone ne
+  (métro souterrain, tunnel, intérieur), « GPS imprécis (±90 m) » avec la précision
+  annoncée par le téléphone, « Position exacte désactivée ? » quand le téléphone ne donne
+  qu'une position approximative à des kilomètres (sur iPhone : Réglages › Confidentialité
+  et sécurité › Service de localisation › Sites web Safari › « Position exacte » ; un
+  message l'explique), « En attente de mouvement » (à l'arrêt ou à l'intérieur : le téléphone ne
   donne la vitesse GPS qu'en mouvement, avec le signal des satellites). Calculer la
   vitesse à partir des positions a été essayé et écarté : avec un GPS de téléphone, elle
   ne tient pas 2 km/h (jusqu'à 48 km/h d'erreur sur un métro qui s'arrête en station).

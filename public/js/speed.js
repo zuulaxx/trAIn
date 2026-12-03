@@ -45,6 +45,7 @@ export class SpeedMeter {
     this.lastGood = null;   // heure du dernier relevé assez précis
     this.badRun = 0;        // relevés imprécis consécutifs
     this.noDop = 0;         // relevés précis sans vitesse Doppler consécutifs
+    this.lastAcc = null;    // précision (m) du dernier relevé, pour expliquer un refus
   }
 
   /**
@@ -58,6 +59,7 @@ export class SpeedMeter {
     this.lastT = f.t;
     if (this.firstT == null) this.firstT = f.t;
     const acc = Number.isFinite(f.acc) && f.acc > 0 ? f.acc : 999;
+    this.lastAcc = acc;
     const sp = Number.isFinite(f.speed) && f.speed >= 0 ? f.speed : null; // iOS : −1 si inconnue
     if (acc > (sp == null ? MAX_ACC : MAX_ACC_DOPPLER)) { this.badRun++; return this.read(f.t); }
     this.badRun = 0;
@@ -88,14 +90,14 @@ export class SpeedMeter {
 
   /**
    * État du compteur à l'instant `now` (s).
-   * @returns {{ status: 'wait'|'ok'|'stale'|'imprecise'|'nodoppler'|'lost', kmh: number|null, sigma: number|null }}
+   * @returns {{ status: 'wait'|'ok'|'stale'|'imprecise'|'nodoppler'|'lost', kmh: number|null, sigma: number|null, acc: number|null }}
    *   kmh : vitesse à afficher (arrondie au km/h), sigma : incertitude (km/h).
    *   wait : pas encore de relevé ; imprecise : position trop imprécise (pas de GPS) ;
    *   nodoppler : pas de vitesse GPS (à l'arrêt ou à l'intérieur : l'iPhone ne la donne qu'en
    *   mouvement, avec le signal des satellites) ; lost : plus de signal.
    */
   read(now) {
-    const none = (status) => ({ status, kmh: null, sigma: null });
+    const none = (status) => ({ status, kmh: null, sigma: null, acc: this.lastAcc });
     if (this.lastT == null) return none('wait');
     // jamais de position précise (ordinateur : position par le Wi-Fi, à des dizaines de mètres)
     if (this.lastGood == null) return none(this.badRun >= 1 ? 'imprecise' : 'wait');
@@ -104,9 +106,9 @@ export class SpeedMeter {
     const noSpeed = this.noDop >= 3 || (this.noDop >= 1 && !this.dop && now - this.firstT >= 8);
     if (!this.dop || now - this.dop.t > LOST_S || noSpeed) return none(noSpeed ? 'nodoppler' : 'wait');
     const { v, sig } = this.dop;
-    if (sig > MAX_SIGMA) return { status: 'imprecise', kmh: null, sigma: sig * 3.6 };
+    if (sig > MAX_SIGMA) return { status: 'imprecise', kmh: null, sigma: sig * 3.6, acc: this.lastAcc };
     // à l'arrêt (ou presque) : le bruit ne doit pas faire croire à un déplacement
     const kmh = v > Math.max(0.3, 1.2 * sig) ? Math.round(v * 3.6) : 0;
-    return { status: now - this.dop.t > STALE_S ? 'stale' : 'ok', kmh, sigma: sig * 3.6 };
+    return { status: now - this.dop.t > STALE_S ? 'stale' : 'ok', kmh, sigma: sig * 3.6, acc: this.lastAcc };
   }
 }
