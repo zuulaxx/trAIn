@@ -6,8 +6,9 @@ on:
     # retarde ou saute des déclenchements). GitHub ne connaît que l'heure UTC :
     # 3h18 UTC en heure d'été, 4h18 UTC en heure d'hiver. Les deux horaires sont
     # programmés et la première étape ne garde que celui qui tombe à 5h18 à Paris.
-    - cron: '18 3 * * *'
-    - cron: '18 4 * * *'
+    # TEST TEMPORAIRE (3 décembre) : un seul lancement automatique à 9h13 (8h13 UTC) pour
+    # vérifier que GitHub déclenche bien ce workflow ; 5h18 sera remis juste après.
+    - cron: '13 8 * * *'
   workflow_dispatch:
 
 permissions:
@@ -22,7 +23,7 @@ jobs:
         run: |
           off=$(TZ=Europe/Paris date +%z) # +0200 en été, +0100 en hiver
           case "${{ github.event_name }}|${{ github.event.schedule }}|$off" in
-            workflow_dispatch*|"schedule|18 3 * * *|+0200"|"schedule|18 4 * * *|+0100") echo "run=true" >> "$GITHUB_OUTPUT" ;;
+            workflow_dispatch*|"schedule|18 3 * * *|+0200"|"schedule|18 4 * * *|+0100"|"schedule|13 8 * * *|"*) echo "run=true" >> "$GITHUB_OUTPUT" ;;
             *) echo "Pas 5h18 à Paris (décalage $off) : rien à faire" ;;
           esac
       - if: steps.when.outputs.run == 'true'
