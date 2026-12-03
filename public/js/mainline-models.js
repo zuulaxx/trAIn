@@ -101,7 +101,10 @@ function liveryMaterial(tex) {
 }
 
 export class MainlineLayer {
-  constructor() {
+  /** @param {{ groundAt?: (lon, lat) => number, groundRef?: () => number }} [opts]  relief de la carte (m) */
+  constructor({ groundAt = null, groundRef = null } = {}) {
+    this.groundAt = groundAt;
+    this.groundRef = groundRef;
     this.id = 'gl-trains-3d';
     this.type = 'custom';
     this.renderingMode = '3d';
@@ -156,7 +159,7 @@ export class MainlineLayer {
     const counts = {};
     const mat = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), sc = new THREE.Vector3();
     const c1 = new THREE.Color(), c2 = new THREE.Color(), white = new THREE.Color('#ffffff');
-    const zAxis = new THREE.Vector3(0, 0, 1);
+    const zAxis = new THREE.Vector3(0, 0, 1), xAxis = new THREE.Vector3(1, 0, 0), qx = new THREE.Quaternion();
     const toLocal = (lon, lat) => {
       const m = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], 0);
       return [(m.x - o.x) / this.scale, -(m.y - o.y) / this.scale];
@@ -192,13 +195,18 @@ export class MainlineLayer {
         if (k) d -= spec.gap * ul;
         const fd = d, bd = d - L;
         d = bd;
-        const F = toLocal(...along(fd)), B = toLocal(...along(bd));
+        const Fg = along(fd), Bg = along(bd);
+        const F = toLocal(...Fg), B = toLocal(...Bg);
+        // posé sur le relief de la carte (collines, vallées)
+        const zF = this.groundAt ? this.groundAt(...Fg) : 0, zB = this.groundAt ? this.groundAt(...Bg) : 0;
         const dx = F[0] - B[0], dy = F[1] - B[1], n = Math.hypot(dx, dy) || 1;
         const rx = (dy / n) * sideOff, ry = (-dx / n) * sideOff;
         F[0] += rx; F[1] += ry; B[0] += rx; B[1] += ry;
         const angle = Math.atan2(F[1] - B[1], F[0] - B[0]) - Math.PI / 2;
-        p.set((F[0] + B[0]) / 2, (F[1] + B[1]) / 2, 0);
+        p.set((F[0] + B[0]) / 2, (F[1] + B[1]) / 2, (zF + zB) / 2);
         q.setFromAxisAngle(zAxis, car.flip ? angle + Math.PI : angle);
+        const slope = Math.atan2(zF - zB, Math.hypot(F[0] - B[0], F[1] - B[1]) || 1);
+        if (Math.abs(slope) > 1e-3) q.multiply(qx.setFromAxisAngle(xAxis, car.flip ? -slope : slope));
         sc.set(uw, ul, uw);
         mat.compose(p, q, sc);
         const i = cnt[car.kind]++;
@@ -212,7 +220,7 @@ export class MainlineLayer {
         if (k === 0) M.head.setMatrixAt(cnt.head++, mat);
         if (last) {
           if (car.flip) M.tail.setMatrixAt(cnt.tail++, mat);
-          else { q.setFromAxisAngle(zAxis, angle + Math.PI); mat.compose(p, q, sc); M.tail.setMatrixAt(cnt.tail++, mat); }
+          else { q.setFromAxisAngle(zAxis, angle + Math.PI); if (Math.abs(slope) > 1e-3) q.multiply(qx.setFromAxisAngle(xAxis, -slope)); mat.compose(p, q, sc); M.tail.setMatrixAt(cnt.tail++, mat); }
         }
       });
     }
@@ -233,7 +241,8 @@ export class MainlineLayer {
   render(gl, matrix) {
     if (!this.origin || !this.visible) return;
     const m = new THREE.Matrix4().fromArray(matrix);
-    const l = new THREE.Matrix4().makeTranslation(this.origin.x, this.origin.y, this.origin.z)
+    const ref = this.groundRef ? this.groundRef() : 0; // relief : sol du centre de l'écran à 0
+    const l = new THREE.Matrix4().makeTranslation(this.origin.x, this.origin.y, this.origin.z - ref * this.scale)
       .scale(new THREE.Vector3(this.scale, -this.scale, this.scale));
     this.camera.projectionMatrix = m.multiply(l);
     this.renderer.resetState();
