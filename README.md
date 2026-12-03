@@ -54,7 +54,15 @@ changent pas.
   visible.
 - **Mobile** : la fiche s'ouvre dans une feuille glissante, comme sur iPhone.
   - Tirez la poignée vers le haut pour l'afficher en plein écran, vers le bas pour la
-    fermer. Un appui sur la poignée alterne entre mi-hauteur et plein écran.
+    réduire à son titre (nom du train et trajet) et mieux voir la carte : glisser ne
+    ferme jamais la fiche et **le suivi du train continue**. Seul le bouton × la ferme.
+    Le compteur de vitesse réapparaît alors juste au-dessus de la fiche. Un appui sur la
+    poignée l'agrandit d'un cran (titre → mi-hauteur → plein écran).
+  - Trois niveaux d'arrêt seulement : au lâcher, la fiche glisse jusqu'au niveau le plus
+    proche (ou le suivant après un geste rapide), jamais n'importe où. Les niveaux « titre »
+    et « mi-hauteur » s'arrêtent juste sous un bloc entier (titre, carte, arrêt de la
+    liste) : pas de texte coupé en deux. S'il reste du contenu plus bas, un léger fondu
+    l'indique. L'en-tête de la fiche se tire comme la poignée.
   - Le train suivi reste visible au-dessus de la feuille.
   - Téléphone en paysage : la fiche s'ouvre dans un panneau latéral.
 - **Ergonomie et accessibilité** :
@@ -76,8 +84,10 @@ train), votre position s'affiche comme dans Google Maps ou Plans :
 - **cône de direction** : vers où vous allez quand vous vous déplacez (cap du GPS), vers où
   vous tenez le téléphone à l'arrêt (boussole ; sur iPhone, l'accès à l'orientation est
   demandé au premier appui). Plus large si la boussole est imprécise ;
-- **point gris** sur le train quand vous êtes à bord et que le GPS ne capte plus
-  (souterrain) : position estimée d'après le temps réel.
+- **à bord d'un train, le point reste votre vraie position GPS** : il n'est jamais
+  déplacé sur le train (c'est le train qui est recalé d'après votre GPS, jusqu'à ±150 m
+  de précision). Seulement sans aucun relevé depuis une minute (souterrain), un **point
+  gris** montre la position estimée du train d'après le temps réel.
 
 ### Compteur de vitesse
 
@@ -90,16 +100,33 @@ pour l'activer (la localisation est demandée), toucher à nouveau pour l'arrêt
   précise à environ 0,5 km/h. Un filtre (vitesse et accélération) réduit son bruit sans
   retard quand le train accélère ou freine ; une valeur aberrante isolée est écartée.
 - **Précision affichée** (« GPS ±1 km/h ») ; la vitesse n'est affichée que si elle est
-  sûre à 2 km/h près. Sur des trajets simulés avec le bruit d'un GPS de téléphone
+  sûre à 3 km/h près.
+- **À bord d'un train** : la caisse métallique et les vitres dégradent la *position*
+  (souvent annoncée à ±50 à 150 m), pas la vitesse Doppler. Un relevé qui porte une vitesse
+  GPS est donc gardé jusqu'à ±300 m de précision de position (un téléphone sans
+  satellites, position par le Wi-Fi seul, ne donne pas de vitesse du tout). Sur des trajets simulés avec le bruit d'un GPS de téléphone
   (marche, vélo, RER qui accélère jusqu'à 90 km/h, métro aérien qui s'arrête en station,
   train qui freine) : erreur sous 1,2 km/h dans 95 % des cas (`test/speed.test.mjs`).
 - **À l'arrêt : 0 km/h** (le bruit du GPS ne fait pas croire à un déplacement).
 - **Sans GPS, pas de chiffre faux** : le compteur dit pourquoi. « Pas de signal GPS »
-  (métro souterrain, tunnel, intérieur), « GPS trop imprécis » (ordinateur : position par
-  le Wi-Fi), « En attente de mouvement » (à l'arrêt ou à l'intérieur : le téléphone ne
+  (métro souterrain, tunnel, intérieur), « GPS imprécis (±90 m) » avec la précision
+  annoncée par le téléphone, « Position exacte désactivée ? » quand le téléphone ne donne
+  qu'une position approximative à des kilomètres (sur iPhone : Réglages › Confidentialité
+  et sécurité › Service de localisation › Sites web Safari › « Position exacte » ; un
+  message l'explique), « En attente de mouvement » (à l'arrêt ou à l'intérieur : le téléphone ne
   donne la vitesse GPS qu'en mouvement, avec le signal des satellites). Calculer la
   vitesse à partir des positions a été essayé et écarté : avec un GPS de téléphone, elle
   ne tient pas 2 km/h (jusqu'à 48 km/h d'erreur sur un métro qui s'arrête en station).
+
+### Version du site
+
+Toucher le logo en haut à gauche affiche le nom du site, sa **version** et la **date et
+l'heure de la dernière mise à jour du site**. Le numéro de version est celui de la
+dernière pull request fusionnée sur `main`, la date celle de sa fusion. Le fichier
+`public/version.json` est écrit à chaque déploiement Cloudflare par `scripts/version.mjs`
+(commande `[build]` de `wrangler.toml`, API GitHub puis historique git). Les mises à jour
+quotidiennes des données (GitHub Actions) et le temps réel RATP/SNCF ne changent pas la
+version : leur état reste affiché en haut à droite.
 
 ### Sur l'écran d'accueil du téléphone
 

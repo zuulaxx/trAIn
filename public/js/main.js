@@ -29,6 +29,7 @@ const modes = new Set(['metro', 'rer', 'train', 'gl']);
 let highlight = null; // ligne mise en avant
 let selected = null; // { type: 'vehicle'|'station'|'line', id }
 let follow = false;
+let sheetCtl = null; // feuille glissante du panneau (mobile), voir sheet.js
 let lastVehiclePos = null;
 let lastData = 0;
 let lastError = null;
@@ -775,6 +776,7 @@ function openPanel(sel) {
   $('#panel').style.removeProperty('--sheet-h');
   $('#panel-body').scrollTop = 0;
   renderPanel(true);
+  sheetCtl?.setSize('half'); // mi-hauteur calée sous un bloc entier du contenu
   updateVehicles(true);
 }
 
@@ -1348,6 +1350,8 @@ function renderPanel(force = false) {
   renderPanel.last = html;
   body.innerHTML = html;
   body.scrollTop = scroll;
+  sheetCtl?.refresh();
+  panelFades();
   if (focusKey && $('#panel').contains(document.activeElement) === false) {
     const el = body.querySelector(`[data-vehicle="${CSS.escape(focusKey)}"],[data-station="${CSS.escape(focusKey)}"],[data-gltrain="${CSS.escape(focusKey)}"],#${CSS.escape(focusKey)}`);
     if (el && document.activeElement === document.body) el.focus();
@@ -1451,8 +1455,15 @@ document.addEventListener('click', (e) => {
 });
 $('#panel-close').addEventListener('click', closePanel);
 $('#stats').addEventListener('click', () => (selected?.type === 'stats' ? closePanel() : openPanel({ type: 'stats', id: 'all' })));
-initSheet($('#panel'), $('#panel-grab'), { onClose: closePanel });
-$('#panel-body').addEventListener('scroll', (e) => e.currentTarget.classList.toggle('scrolled', e.currentTarget.scrollTop > 4), { passive: true });
+sheetCtl = initSheet($('#panel'), $('#panel-grab'), { onResize: () => setTimeout(() => updateVehicles(true), 450) });
+/** Fondus haut et bas de la fiche selon ce qui reste à faire défiler. */
+function panelFades() {
+  const b = $('#panel-body');
+  b.classList.toggle('scrolled', b.scrollTop > 4);
+  b.classList.toggle('more', b.scrollHeight - b.scrollTop - b.clientHeight > 4 && $('#panel').dataset.size !== 'peek');
+}
+$('#panel-body').addEventListener('scroll', panelFades, { passive: true });
+new ResizeObserver(panelFades).observe($('#panel-body'));
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { if (!$('#search-results').hidden) hideResults(); else if (!$('#panel').hidden) closePanel(); }
 });
@@ -1535,7 +1546,11 @@ const loc = {
 const keyOf = (sel) => (sel.type === 'gltrain' ? 'g:' : 'v:') + sel.id;
 const selOf = (key) => ({ type: key.startsWith('g:') ? 'gltrain' : 'vehicle', id: key.slice(2) });
 const isAboard = (type, id) => loc.aboard?.type === type && loc.aboard.id === id;
-const gpsFresh = () => !!loc.fix && nowSec() - loc.fix.t < 20 && loc.fix.acc <= 100;
+// GPS assez récent et précis pour placer le train à bord duquel on se trouve
+const GPS_ACC_TRAIN = 150; // m : dans une caisse métallique, l'iPhone annonce souvent ±50 à 150 m
+const gpsFresh = () => !!loc.fix && nowSec() - loc.fix.t < 20 && loc.fix.acc <= GPS_ACC_TRAIN;
+// position approximative (réglage « Position exacte » désactivé sur iPhone, Wi-Fi seul…)
+const APPROX_M = 500;
 
 function setLocState(st) {
   loc.state = st;
@@ -1634,6 +1649,8 @@ function syncAnchor() {
 
 function boardTrain(key, auto, why = '', gap = 0) {
   const sel = selOf(key);
+  // « Je suis à bord » sans localisation active : on l'active, le GPS place le train
+  if (!auto && loc.watch == null && spd.watch == null && 'geolocation' in navigator) locStart();
   loc.aboard = { key, ...sel, auto };
   syncAnchor();
   loc.det.setAboard(key, auto);
@@ -1764,10 +1781,14 @@ function compassStop() {
  * point gris sur le train.
  */
 function placeMarker() {
-  const fresh = gpsFresh();
+  // Le point bleu est TOUJOURS la position donnée par le téléphone, avec son cercle de
+  // précision (plus large et plus clair si elle est imprécise), comme dans Plans ou Google
+  // Maps : il n'est jamais déplacé sur le train. Seulement sans aucun relevé depuis une
+  // minute (souterrain), à bord, un point gris indique la position estimée du train.
   let ll = null, acc = 0, est = false;
-  if (loc.aboard && loc.trainPos && !fresh) { ll = loc.trainPos; est = true; }
-  else if (loc.fix) { ll = [loc.fix.lon, loc.fix.lat]; acc = loc.fix.acc; }
+  const recent = loc.fix && nowSec() - loc.fix.t < 60;
+  if (recent || (loc.fix && !(loc.aboard && loc.trainPos))) { ll = [loc.fix.lon, loc.fix.lat]; acc = loc.fix.acc; }
+  else if (loc.aboard && loc.trainPos) { ll = loc.trainPos; est = true; }
   if (!ll) return;
   if (!loc.marker) {
     loc.el = document.createElement('div');
@@ -1799,7 +1820,11 @@ function placeMarker() {
 /** Bandeau « Vous êtes à bord » des fiches train. */
 function aboardHTML(next, nextT, dest, destT, now) {
   const f = loc.fix;
-  const pos = gpsFresh() ? `Position : GPS de votre téléphone (± ${Math.round(f.acc)} m)` : 'Pas de signal GPS (souterrain ?) : position estimée d\'après le temps réel';
+  const recent = f && nowSec() - f.t < 20;
+  const pos = gpsFresh() ? `Position du train : GPS de votre téléphone (± ${Math.round(f.acc)} m)`
+    : recent && f.acc > APPROX_M ? `Position de votre téléphone approximative (± ${fmtDist(Math.round(f.acc))}) : activez « Position exacte » pour ce site. Train placé d'après le temps réel`
+    : recent ? `GPS imprécis (± ${Math.round(f.acc)} m) : train placé d'après le temps réel`
+    : 'Pas de signal GPS (souterrain ?) : position estimée d\'après le temps réel';
   const inMin = nextT == null ? '' : nextT - now < 45 ? ' · imminent' : ` · dans ${Math.max(1, Math.round((nextT - now) / 60))} min`;
   return `<div class="aboard" role="status"><b>📍 Vous êtes à bord</b>
     ${next ? `<span>Prochain arrêt : <b>${esc(next)}</b>${inMin}</span>` : ''}
@@ -2025,7 +2050,16 @@ function renderSpeed(note) {
     switch (r.status) {
       case 'ok': state = 'ok'; val = String(r.kmh); txt = pm; break;
       case 'stale': state = 'stale'; val = String(r.kmh); txt = 'Signal GPS faible…'; break;
-      case 'imprecise': state = 'none'; txt = 'GPS trop imprécis'; break;
+      // position approximative (à des kilomètres) : sur iPhone, réglage « Position exacte »
+      // désactivé pour Safari ; le téléphone ne donne alors ni position précise ni vitesse
+      case 'imprecise':
+        state = 'none';
+        txt = r.acc > APPROX_M ? 'Position exacte désactivée ?' : r.acc ? `GPS imprécis (±${Math.round(r.acc)} m)` : 'GPS trop imprécis';
+        if (r.acc > APPROX_M && !spd.approxTold) {
+          spd.approxTold = true;
+          toast(`Votre téléphone ne donne qu'une position approximative (± ${fmtDist(Math.round(r.acc))}) : ni vitesse ni position précise possibles. Sur iPhone : Réglages › Confidentialité et sécurité › Service de localisation › Sites web Safari › activer « Position exacte » (et « Lorsque l'app est active »).`, true, 14000);
+        }
+        break;
       // le GPS ne donne la vitesse qu'en mouvement, avec le signal des satellites (iPhone :
       // vitesse « invalide » à l'arrêt ou à l'intérieur, position par le Wi-Fi)
       case 'nodoppler': state = 'wait'; txt = 'En attente de mouvement'; break;
@@ -2037,12 +2071,40 @@ function renderSpeed(note) {
   b.setAttribute('aria-pressed', String(spd.watch != null));
   b.querySelector('.sp-val').textContent = val;
   b.querySelector('.sp-note').textContent = txt;
-  const why = { imprecise: ' (pas de GPS précis : ordinateur, intérieur)', lost: ' (métro souterrain, tunnel, intérieur)', nodoppler: ' : le GPS ne mesure la vitesse qu\'en mouvement, dehors (à l\'arrêt ou à l\'intérieur, le téléphone n\'en donne pas)' };
+  const why = { imprecise: ' (position approximative : réglage « Position exacte » désactivé, ordinateur, intérieur)', lost: ' (métro souterrain, tunnel, intérieur)', nodoppler: ' : le GPS ne mesure la vitesse qu\'en mouvement, dehors (à l\'arrêt ou à l\'intérieur, le téléphone n\'en donne pas)' };
   b.title = spd.watch == null ? 'Compteur de vitesse (GPS) : toucher pour l\'activer' : `Vitesse de déplacement d'après le GPS${state === 'ok' ? '' : ' · ' + txt + (why[spd.meter.read(Date.now() / 1000).status] || '')} · toucher pour arrêter`;
   b.setAttribute('aria-label', state === 'ok' || state === 'stale' ? `Vitesse : ${val} kilomètres par heure, ${txt}` : `Compteur de vitesse : ${txt}`);
 }
 
 $('#speed').addEventListener('click', () => (spd.watch == null ? speedStart() : speedStop()));
+
+// ------------------------------------------------------------------ version du site (logo)
+// Version = numéro de la dernière pull request fusionnée, date = heure de sa fusion
+// (public/version.json, écrit au déploiement par scripts/version.mjs). Les mises à jour
+// quotidiennes des données n'en changent pas : leur état est en haut à droite.
+const about = { loaded: false };
+async function loadVersion() {
+  const el = $('#about-ver');
+  try {
+    const r = await fetch('version.json', { cache: 'no-cache' });
+    if (!r.ok) throw new Error(r.status);
+    const v = await r.json();
+    const d = new Date(v.date);
+    if (!Number.isFinite(v.pr) || Number.isNaN(d.getTime())) throw new Error('version.json invalide');
+    const day = d.toLocaleDateString('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'long', year: 'numeric' });
+    const hm = d.toLocaleTimeString('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' });
+    el.innerHTML = `<b>Version ${v.pr}</b><br>Mise à jour du site<br>le ${esc(day)} à ${esc(hm)}`;
+    about.loaded = true;
+  } catch { el.textContent = 'Version inconnue'; }
+}
+function toggleAbout(open = $('#about').hidden) {
+  $('#about').hidden = !open;
+  $('#brand').setAttribute('aria-expanded', String(open));
+  if (open && !about.loaded) loadVersion();
+}
+$('#brand').addEventListener('click', (e) => { e.stopPropagation(); toggleAbout(); });
+document.addEventListener('pointerdown', (e) => { if (!$('#about').hidden && !e.target.closest('#about, #brand')) toggleAbout(false); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#about').hidden) toggleAbout(false); });
 // réactivé à l'ouverture s'il était allumé et que la localisation est déjà autorisée
 (async () => {
   let on = false;
