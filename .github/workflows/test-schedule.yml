@@ -6,7 +6,7 @@ name: Test du déclenchement planifié (temporaire)
 # fichier de la mise à jour. À supprimer une fois le diagnostic fait.
 on:
   schedule:
-    - cron: '*/10 * * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 permissions:
