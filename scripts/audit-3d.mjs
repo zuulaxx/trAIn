@@ -258,7 +258,7 @@ const steps = [], doubled = [], offRail = [], gaps = [];
       const d = dist(a.p, b.p), dz = Math.abs(a.z - b.z);
       const key = [a.line.name, b.line.name].sort().join('/') + '@' + a.p[0].toFixed(3) + a.p[1].toFixed(3);
       if (a.end) {
-        if (b.line === a.line && d < 1.5 && dz > 0.6 && !seen.has(key)) { seen.add(key); steps.push({ line: a.line.name, at: a.p, za: a.z, zb: b.z }); }
+        if (b.line === a.line && d < 1.5 && dz > 0.6 && !seen.has(key)) { seen.add(key); steps.push({ line: a.line.name, id: a.line.id, at: a.p, za: a.z, zb: b.z }); }
         continue;
       }
       if (kb <= ka || d > 2) continue;
@@ -278,7 +278,7 @@ const steps = [], doubled = [], offRail = [], gaps = [];
     }
     for (const [st, qs] of at) {
       let far = 0; for (const a of qs) for (const b of qs) far = Math.max(far, dist(a, b));
-      if (far > 2) gaps.push(`${line.mode === 'metro' ? 'Métro' : line.mode === 'rer' ? 'RER' : 'Ligne'} ${line.name} à ${net.stations[st].name} : ${Math.round(far)} m`);
+      if (far > 2) gaps.push({ id: line.id, st, txt: `${line.mode === 'metro' ? 'Métro' : line.mode === 'rer' ? 'RER' : 'Ligne'} ${line.name} à ${net.stations[st].name} : ${Math.round(far)} m` });
     }
   }
   for (const line of net.lineList) {
@@ -290,7 +290,7 @@ const steps = [], doubled = [], offRail = [], gaps = [];
       if (done.has(key)) continue; done.add(key);
       const leg = net.legPoints(p, k);
       const worst = Math.max(...resample(leg, null).filter((_, i) => i % 5 === 0).map((s) => near(s.p)));
-      if (worst > 25) offRail.push(`${line.mode === 'metro' ? 'Métro' : line.mode === 'rer' ? 'RER' : 'Ligne'} ${line.name} ${net.stations[p.st[k]].name} → ${net.stations[p.st[k + 1]].name} : ${Math.round(worst)} m`);
+      if (worst > 25) offRail.push({ id: line.id, a: p.st[k], b: p.st[k + 1], txt: `${line.mode === 'metro' ? 'Métro' : line.mode === 'rer' ? 'RER' : 'Ligne'} ${line.name} ${net.stations[p.st[k]].name} → ${net.stations[p.st[k + 1]].name} : ${Math.round(worst)} m` });
     }
   }
 }
@@ -311,11 +311,14 @@ if (crossings.length) {
 if (steps.length) { console.log(`\nRaccords avec une marche (voie coupée) : ${steps.length}`); for (const x of steps.slice(0, 30)) console.log(`  ${x.line} : ${x.za.toFixed(1)} m / ${x.zb.toFixed(1)} m vers ${x.at[1].toFixed(5)}, ${x.at[0].toFixed(5)}`); n += steps.length; }
 if (doubled.length) { console.log(`\nMême voie dessinée à deux hauteurs (3 m ou plus) : ${doubled.length}`); for (const x of doubled.slice(0, 30)) console.log(`  ${x.names} : ${x.za.toFixed(1)} m / ${x.zb.toFixed(1)} m vers ${x.at[1].toFixed(5)}, ${x.at[0].toFixed(5)}`); n += doubled.length; }
 if (portals.length) { console.log(`\nEntrées de tunnel mal placées : ${portals.length}`); for (const x of portals.slice(0, 40)) console.log(`  ${x.line} : ${x.why} vers ${x.at[1].toFixed(5)}, ${x.at[0].toFixed(5)}`); n += portals.length; }
-if (gaps.length) { console.log(`\nGares où les voies d'une ligne ne se raccordent pas : ${gaps.length}`); for (const x of gaps.slice(0, 30)) console.log('  ' + x); n += gaps.length; }
-if (offRail.length) { console.log(`\nTrajets de trains à plus de 25 m des rails dessinés : ${offRail.length}`); for (const x of offRail.slice(0, 30)) console.log('  ' + x); n += offRail.length; }
+if (gaps.length) { console.log(`\nGares où les voies d'une ligne ne se raccordent pas : ${gaps.length}`); for (const x of gaps.slice(0, 30)) console.log('  ' + x.txt); n += gaps.length; }
+if (offRail.length) { console.log(`\nTrajets de trains à plus de 25 m des rails dessinés : ${offRail.length}`); for (const x of offRail.slice(0, 30)) console.log('  ' + x.txt); n += offRail.length; }
 // --strict (mise à jour automatique) : échec si une voie est coupée, une gare non
 // raccordée ou un train hors de ses rails ; le site garde alors les données de la veille
 const blocking = steps.length + gaps.length + offRail.length;
+// --json <fichier> : défauts bloquants, pour les réparer localement (scripts/repair-network.mjs)
+const ji = process.argv.indexOf('--json');
+if (ji > 0 && process.argv[ji + 1]) fs.writeFileSync(process.argv[ji + 1], JSON.stringify({ steps: steps.map(({ id, line, at }) => ({ id, line, at })), gaps: gaps.map(({ id, st, txt }) => ({ id, st, txt })), offRail: offRail.map(({ id, a, b, txt }) => ({ id, a, b, txt })) }, null, 1));
 if (process.argv.includes('--strict') && blocking) {
   console.log(`\n${n} défaut(s), dont ${blocking} bloquant(s) (voies coupées, gares non raccordées, trains hors des rails) : mise à jour refusée.`);
   process.exit(1);

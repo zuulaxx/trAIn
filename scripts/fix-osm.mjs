@@ -1181,12 +1181,16 @@ function separateCrossings(prof, lineOf, net) {
  * (gare, jonction), et extrémité d'une branche posée sur un autre tronçon (bifurcation en
  * pleine voie). → [{ ends: [{ si, atEnd }], trunk: [{ si, i }], reach }]
  */
-function junctionGroups(prof, lineOf) {
+function junctionGroups(prof, lineOf, linesOf = new Map()) {
   const C = 0.0001, ends = [], grid = new Map();
+  const owners = (si) => linesOf.get(si) || (lineOf.has(si) ? [lineOf.get(si)] : []);
   prof.forEach(({ pts }, si) => {
-    const line = lineOf.get(si);
-    if (!line || pts.length < 2) return;
-    for (const atEnd of [false, true]) ends.push({ si, atEnd, line, p: atEnd ? pts[pts.length - 1] : pts[0] });
+    // un tracé commun à deux lignes (RER A et L entre Cergy et Neuville) compte pour
+    // chacune : sinon le raccord avec le tronçon suivant d'une des deux n'est jamais vu
+    // (marche de 12 m à Cergy-Préfecture avec les données OSM du 3 décembre)
+    const lines = owners(si);
+    if (!lines.length || pts.length < 2) return;
+    for (const line of lines) for (const atEnd of [false, true]) ends.push({ si, atEnd, line, p: atEnd ? pts[pts.length - 1] : pts[0] });
     pts.forEach((p, i) => { const k = Math.floor(p[0] / C) + ':' + Math.floor(p[1] / C); if (!grid.has(k)) grid.set(k, []); grid.get(k).push([si, i]); });
   });
   // regroupement des extrémités (union-find)
@@ -1209,7 +1213,7 @@ function junctionGroups(prof, lineOf) {
     const cx = Math.floor(g.p[0] / C), cy = Math.floor(g.p[1] / C);
     const best = new Map();
     for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const [si, i] of grid.get(x + ':' + y) || []) {
-      if (own.has(si) || lineOf.get(si) !== g.line) continue;
+      if (own.has(si) || !owners(si).includes(g.line)) continue;
       const n = prof[si].pts.length;
       if (i < 3 || i > n - 4) continue;
       const d = dist(g.p, prof[si].pts[i]);
@@ -1322,8 +1326,13 @@ const maxOf = (net, line) => lineDepth(net.lines[line], 99);
 
 function elevation(data, ways) {
   const net = new Network(data);
-  const lineOf = new Map();
-  for (const [line, idxs] of Object.entries(data.ref || {})) for (const i of idxs) if (typeof i === 'number' && !lineOf.has(i)) lineOf.set(i, line);
+  const lineOf = new Map(), linesOf = new Map();
+  for (const [line, idxs] of Object.entries(data.ref || {})) for (const i of idxs) {
+    if (typeof i !== 'number') continue;
+    if (!lineOf.has(i)) lineOf.set(i, line);
+    if (!linesOf.has(i)) linesOf.set(i, []);
+    if (!linesOf.get(i).includes(line)) linesOf.get(i).push(line);
+  }
   const finder = elevationFinder(net, ways);
   data.elev = {};
   let under = 0, total = 0;
@@ -1383,9 +1392,7 @@ function elevation(data, ways) {
   // (moyenne), rejointe en douceur sur les 150 derniers mètres de chacun.
   const ends = new Map();
   prof.forEach(({ pts, z }, si) => {
-    const line = lineOf.get(si);
-    if (!line) return;
-    for (const atEnd of [false, true]) {
+    for (const line of linesOf.get(si) || []) for (const atEnd of [false, true]) {
       const p = atEnd ? pts[pts.length - 1] : pts[0];
       const k = line + '|' + p[0].toFixed(5) + ',' + p[1].toFixed(5);
       if (!ends.has(k)) ends.set(k, []);
@@ -1440,7 +1447,7 @@ function elevation(data, ways) {
   // plein tunnel, ligne 14 à Saint-Lazare, RER B et D à Châtelet). Les deux étapes sont
   // répétées jusqu'à ce que tout soit raccordé ; les raccords passent en dernier (une
   // voie coupée se voit bien plus qu'un croisement un peu serré).
-  const J = junctionGroups(prof, lineOf);
+  const J = junctionGroups(prof, lineOf, linesOf);
   let rejoined = 0, shared = 0;
   for (let it = 0; it < 10; it++) {
     sep += separateCrossings(prof, lineOf, net);
