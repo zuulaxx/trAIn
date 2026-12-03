@@ -31,7 +31,9 @@ export function initSheet(panel, grab, { onResize } = {}) {
 
   function setSize(size) {
     if (size === 'peek') {
-      panel.style.setProperty('--peek-h', peekH() + 'px');
+      const ph = peekH() + 'px';
+      panel.style.setProperty('--peek-h', ph);
+      document.documentElement.style.setProperty('--peek-h', ph); // compteur de vitesse au-dessus
       const body = panel.querySelector('#panel-body');
       if (body) body.scrollTo({ top: 0, behavior: 'smooth' }); // titre visible en entier
     }
