@@ -10,11 +10,14 @@
  * capte. Un filtre alpha-bêta (vitesse et accélération) réduit son bruit sans retard quand
  * le train accélère ou freine ; une valeur aberrante isolée est écartée.
  *
- * Pas de vitesse calculée à partir des positions : essayée (filtre de Kalman), elle ne
- * tient jamais 2 km/h avec un GPS de téléphone (jusqu'à 48 km/h d'erreur sur un métro qui
- * s'arrête en station, quand le filtre se croit sûr). Sans vitesse Doppler, le compteur
- * n'affiche rien et dit pourquoi (pas de GPS : métro souterrain, ordinateur…), plutôt
- * qu'une vitesse fausse.
+ * Sans vitesse Doppler (GPS pas encore calé, intérieur, position par le Wi-Fi, appareil
+ * qui ne la donne pas), le compteur affiche quand même une vitesse, marquée « ≈ » avec sa
+ * marge (estimate) :
+ * - d'après les positions successives : droite des moindres carrés sur les 15 à 60
+ *   dernières secondes, pondérée par la précision de chaque relevé, corrigée du biais du
+ *   bruit (sinon une position qui tremble ferait croire à un déplacement : à l'arrêt, 0) ;
+ * - à bord d'un train suivi : la vitesse du train d'après le temps réel, si les positions
+ *   sont trop imprécises ou absentes (souterrain).
  *
  * À l'arrêt, sous le seuil de mouvement détectable : 0 km/h.
  */
@@ -30,6 +33,10 @@ const STALE_S = 6;           // s sans relevé : valeur grisée
 const LOST_S = 15;           // s sans relevé : plus de signal
 const ALPHA = 0.55, BETA = 0.18; // filtre alpha-bêta de la vitesse Doppler
 const MAX_ACCEL = 3;         // m/s² : accélération maximale d'un véhicule terrestre
+const POS_KEEP = 90;         // s de positions gardées pour la vitesse sans Doppler
+const POS_GOOD_SIGMA = 2.5;  // m/s (9 km/h) : vitesse d'après les positions préférée à celle du train
+const STILL_S = 8;           // s sans nouvelle position (iPhone : rien n'est envoyé à l'arrêt)
+const M_PER_DEG = 111195;
 
 /** Précision (m/s) d'une vitesse Doppler brute selon la précision de la position (m). */
 export function dopplerSigma(acc) { return Math.max(0.2, 0.2 + 0.004 * acc); }
@@ -46,6 +53,8 @@ export class SpeedMeter {
     this.badRun = 0;        // relevés imprécis consécutifs
     this.noDop = 0;         // relevés précis sans vitesse Doppler consécutifs
     this.lastAcc = null;    // précision (m) du dernier relevé, pour expliquer un refus
+    this.pts = [];          // positions récentes { t, lon, lat, acc }
+    this.lastPos = null;    // dernière vitesse d'après les positions { kmh, sigma, t }
   }
 
   /**
@@ -60,6 +69,10 @@ export class SpeedMeter {
     if (this.firstT == null) this.firstT = f.t;
     const acc = Number.isFinite(f.acc) && f.acc > 0 ? f.acc : 999;
     this.lastAcc = acc;
+    if (Number.isFinite(f.lat) && Number.isFinite(f.lon)) {
+      this.pts.push({ t: f.t, lon: f.lon, lat: f.lat, acc });
+      while (this.pts.length && f.t - this.pts[0].t > POS_KEEP) this.pts.shift();
+    }
     const sp = Number.isFinite(f.speed) && f.speed >= 0 ? f.speed : null; // iOS : −1 si inconnue
     if (acc > (sp == null ? MAX_ACC : MAX_ACC_DOPPLER)) { this.badRun++; return this.read(f.t); }
     this.badRun = 0;
@@ -110,5 +123,64 @@ export class SpeedMeter {
     // à l'arrêt (ou presque) : le bruit ne doit pas faire croire à un déplacement
     const kmh = v > Math.max(0.3, 1.2 * sig) ? Math.round(v * 3.6) : 0;
     return { status: now - this.dop.t > STALE_S ? 'stale' : 'ok', kmh, sigma: sig * 3.6, acc: this.lastAcc };
+  }
+
+  /**
+   * Vitesse d'après les positions successives (sans Doppler), ou null s'il n'y en a pas
+   * assez. Fenêtre de 15 s avec des positions GPS précises, jusqu'à 60 s avec des positions
+   * Wi-Fi (± des centaines de mètres) pour que leur bruit se moyenne.
+   * @returns {{ kmh: number, sigma: number }|null} sigma : marge (km/h, 1 écart type)
+   */
+  fromPositions(now) {
+    let pts = this.pts;
+    if (!pts.length) return null;
+    let last = pts[pts.length - 1];
+    // rien de nouveau depuis un moment : l'iPhone n'envoie pas de position tant qu'on ne
+    // bouge pas, on est donc toujours au même endroit
+    if (now - last.t >= STILL_S) { last = { ...last, t: now }; pts = [...pts, last]; }
+    const accs = pts.slice(-5).map((p) => p.acc).sort((a, b) => a - b);
+    const win = Math.max(15, Math.min(60, accs[accs.length >> 1] / 4));
+    const sel = pts.filter((p) => last.t - p.t <= win);
+    if (sel.length < 2 || last.t - sel[0].t < 2) return null;
+    const cos = Math.cos((last.lat * Math.PI) / 180);
+    let sw = 0, st = 0;
+    for (const p of sel) { const w = 1 / (p.acc * p.acc); sw += w; st += w * p.t; }
+    const tb = st / sw;
+    let stt = 0, sx = 0, sy = 0;
+    for (const p of sel) {
+      const w = 1 / (p.acc * p.acc), dt = p.t - tb;
+      const x = (p.lon - last.lon) * cos * M_PER_DEG, y = (p.lat - last.lat) * M_PER_DEG;
+      stt += w * dt * dt; sx += w * dt * x; sy += w * dt * y;
+    }
+    // précision annoncée ≈ rayon à 68 % : écart type par axe ≈ acc / 1,5
+    const sig = 1 / (1.5 * Math.sqrt(stt));
+    const vx = sx / stt, vy = sy / stt;
+    // sans correction, le bruit seul donne une vitesse moyenne de ≈ 1,25 sig
+    const v = Math.sqrt(Math.max(0, vx * vx + vy * vy - 2 * sig * sig));
+    return { kmh: Math.round(v * 3.6), sigma: sig * 3.6 };
+  }
+
+  /**
+   * Vitesse à afficher, toujours quand c'est possible : Doppler (GPS), sinon positions,
+   * sinon vitesse du train à bord (temps réel), sinon dernière vitesse connue (grisée).
+   * @param {number} now s
+   * @param {number|null} trainKmh vitesse du train à bord d'après le temps réel
+   * @returns {{ kmh: number|null, sigma: number|null, src: 'gps'|'pos'|'still'|'train'|'last'|'none', stale: boolean, r: object }}
+   */
+  estimate(now, trainKmh = null) {
+    const r = this.read(now);
+    if (r.status === 'ok' || r.status === 'stale') return { kmh: r.kmh, sigma: r.sigma, src: 'gps', stale: r.status === 'stale', r };
+    // l'iPhone n'envoie plus de position tant qu'on ne bouge pas : sans nouvelle position,
+    // on est supposé immobile (« still ») pendant POS_KEEP s, sauf à bord d'un train suivi
+    const fresh = this.lastT != null && now - this.lastT <= POS_KEEP;
+    const pos = fresh ? this.fromPositions(now) : null;
+    if (pos) this.lastPos = { ...pos, t: now };
+    const train = Number.isFinite(trainKmh) ? Math.round(trainKmh) : null;
+    if (pos && (pos.sigma / 3.6 <= POS_GOOD_SIGMA || train == null)) {
+      return { kmh: pos.kmh, sigma: pos.sigma, src: now - this.lastT >= STILL_S ? 'still' : 'pos', stale: false, r };
+    }
+    if (train != null) return { kmh: train, sigma: null, src: 'train', stale: false, r };
+    if (this.lastPos) return { kmh: this.lastPos.kmh, sigma: this.lastPos.sigma, src: 'last', stale: true, r };
+    return { kmh: null, sigma: null, src: 'none', stale: false, r };
   }
 }
