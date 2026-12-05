@@ -678,25 +678,7 @@ npm run build:france
 
 Le workflow GitHub `.github/workflows/update-network.yml` régénère ces fichiers chaque
 jour à 5h18 (heure de Paris) et les commite s'ils ont changé (nouvelles gares, nouveaux
-horaires, trains ajoutés ou supprimés…).
-
-**Qui le lance à 5h18 :** le Worker Cloudflare du site (minuteur Cloudflare, à l'heure),
-qui demande à GitHub de lancer le workflow, comme le bouton « Run workflow ». Le
-déclenchement programmé de GitHub arrive en effet avec des heures de retard (vers 14h
-fin 2026, problème connu de GitHub) ; il reste en secours et ne fait rien si la mise à
-jour du jour a déjà réussi. Mise en place, une seule fois :
-
-1. GitHub → photo de profil → Settings → Developer settings → Personal access tokens →
-   **Fine-grained tokens** → Generate new token : nom « trAIn Cloudflare », expiration la
-   plus longue proposée, *Repository access* : **Only select repositories** →
-   `zuulaxx/trAIn`, *Permissions* → Repository permissions → **Actions : Read and
-   write** (rien d'autre). Generate token, copier le jeton.
-2. Cloudflare → Workers & Pages → `train` → Settings → **Variables and Secrets** → Add :
-   type **Secret**, nom `GH_DISPATCH_TOKEN`, valeur : le jeton. Deploy.
-3. Vérifier : `https://train.zuulaxx.workers.dev/api/status` affiche
-   `miseAJourReseau5h18: configurée`. Le lendemain, l'onglet Actions montre un run
-   « Manually run » vers 5h18. Si le jeton expire, le secours de GitHub (l'après-midi)
-   prend le relais : en créer un nouveau et remplacer le secret. Le temps réel (retards, voies, suppressions) ne
+horaires, trains ajoutés ou supprimés…). Le temps réel (retards, voies, suppressions) ne
 dépend pas de cette mise à jour : il est récupéré toutes les ≈ 95 s.
 
 Une erreur n'arrête pas toute la mise à jour :
