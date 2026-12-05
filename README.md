@@ -678,9 +678,9 @@ npm run build:france
 
 Le workflow GitHub `.github/workflows/update-network.yml` régénère ces fichiers chaque
 jour et les commite s'ils ont changé (nouvelles gares, nouveaux horaires, trains ajoutés
-ou supprimés…). Il est programmé à 13h18 (heure de Paris) : GitHub lance les horaires
-programmés avec environ 9 h de retard, la mise à jour tourne donc vers 22h-23h et le site
-est à jour dès le matin. Le temps réel (retards, voies, suppressions) ne
+ou supprimés…). Il est programmé à 20h18 (heure de Paris) : GitHub lance les horaires
+programmés avec environ 9 h de retard, la mise à jour tourne donc dans la nuit (vers
+5h-6h) et le site est à jour au matin. Le temps réel (retards, voies, suppressions) ne
 dépend pas de cette mise à jour : il est récupéré toutes les ≈ 95 s.
 
 Une erreur n'arrête pas toute la mise à jour :
