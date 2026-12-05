@@ -1,17 +1,23 @@
 name: Mise à jour du réseau (GTFS IDFM et grandes lignes SNCF)
 
 on:
+  # Lancement principal : le Worker Cloudflare du site, chaque jour à 5h18 heure de Paris
+  # (workflow_dispatch, voir worker/index.mjs) : le déclenchement programmé de GitHub
+  # arrive avec des heures de retard (vers 14h).
+  #
+  # Secours, si le Worker n'a rien lancé : l'horaire programmé de GitHub (5h18 demandé,
+  # souvent exécuté bien plus tard). GitHub ne connaît que l'heure UTC : 3h18 UTC en heure
+  # d'été, 4h18 UTC en heure d'hiver. Les deux horaires sont programmés et la première
+  # étape ne garde que celui qui tombe à 5h18 à Paris, et seulement si la mise à jour du
+  # jour n'a pas déjà été faite.
   schedule:
-    # Chaque jour à 5h18, heure de Paris (pas à l'heure pile, où GitHub, très chargé,
-    # retarde ou saute des déclenchements). GitHub ne connaît que l'heure UTC :
-    # 3h18 UTC en heure d'été, 4h18 UTC en heure d'hiver. Les deux horaires sont
-    # programmés et la première étape ne garde que celui qui tombe à 5h18 à Paris.
     - cron: '18 3 * * *'
     - cron: '18 4 * * *'
   workflow_dispatch:
 
 permissions:
   contents: write
+  actions: read # secours : voir si la mise à jour du jour a déjà tourné
 
 jobs:
   build:
@@ -19,10 +25,19 @@ jobs:
     steps:
       - name: 5h18 à Paris ?
         id: when
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           off=$(TZ=Europe/Paris date +%z) # +0200 en été, +0100 en hiver
           case "${{ github.event_name }}|${{ github.event.schedule }}|$off" in
-            workflow_dispatch*|"schedule|18 3 * * *|+0200"|"schedule|18 4 * * *|+0100") echo "run=true" >> "$GITHUB_OUTPUT" ;;
+            workflow_dispatch*) echo "run=true" >> "$GITHUB_OUTPUT" ;;
+            "schedule|18 3 * * *|+0200"|"schedule|18 4 * * *|+0100")
+              # secours : rien à faire si une mise à jour a déjà réussi aujourd'hui (depuis
+              # 4h à Paris), lancée par le Worker Cloudflare ou à la main
+              since=$(date -u -d "$(TZ=Europe/Paris date -d 'today 04:00' -Iseconds)" +%Y-%m-%dT%H:%M:%SZ)
+              n=$(gh api "repos/${{ github.repository }}/actions/workflows/update-network.yml/runs?status=success&event=workflow_dispatch&created=>=$since&per_page=1" --jq '.total_count' || echo 0)
+              if [ "${n:-0}" -gt 0 ]; then echo "Mise à jour du jour déjà faite (depuis $since) : rien à faire"
+              else echo "run=true" >> "$GITHUB_OUTPUT"; fi ;;
             *) echo "Pas 5h18 à Paris (décalage $off) : rien à faire" ;;
           esac
       - if: steps.when.outputs.run == 'true'

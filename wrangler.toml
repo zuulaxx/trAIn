@@ -18,9 +18,12 @@ watch_dir = "scripts"
 directory = "./public"
 binding = "ASSETS"
 
-# Maintien en éveil du serveur temps réel gratuit (toutes les 10 minutes)
+# - maintien en éveil du serveur temps réel gratuit (toutes les 10 minutes) ;
+# - lancement de la mise à jour du réseau sur GitHub à 5h18 heure de Paris (3h18 UTC en
+#   été, 4h18 UTC en hiver : le Worker ne garde que celui qui tombe à 5h18). Il faut le
+#   secret GH_DISPATCH_TOKEN (Worker → Settings → Variables and Secrets), voir le README.
 [triggers]
-crons = ["*/10 * * * *"]
+crons = ["*/10 * * * *", "18 3,4 * * *"]
 
 [vars]
 # Adresse du serveur temps réel (à remplacer par celle donnée par Render)
